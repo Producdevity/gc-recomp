@@ -115,7 +115,7 @@ private:
     void prepare_buses();
     void finish_buses();
     bool separable_voice() const;
-    static bool separable_bus(u16 bus);
+    bool separable_bus(u16 bus) const;
 
     void load_fx_line(int line);
     u32 fx_ring_address(int line);
