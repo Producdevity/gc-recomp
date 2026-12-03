@@ -112,13 +112,15 @@ void JaudioDsp::dma_in(u32 mram, u32 dram, u32 words) {
     if (!p) report("DMA from %08x outside RAM", mram);
 }
 void JaudioDsp::dma_out(u32 mram, u32 dram, u32 words) {
-    u8* p = api_.main_memory(mram & 0x01FFFFFFu, words * 2);
-    if (!p) return report("DMA to %08x outside RAM", mram);
-    for (u32 i = 0; i < words; ++i) {
-        u16 w = m_[(dram + i) & 0xFFF];
-        p[i * 2] = static_cast<u8>(w >> 8);
-        p[i * 2 + 1] = static_cast<u8>(w);
+    dram &= 0xFFF;
+    const u16* from = &m_[dram];
+    u16 wrapped[0x100];
+    if (dram + words > 0x1000) {
+        if (words > 0x100) return report("DMA of %u words", words);
+        for (u32 i = 0; i < words; ++i) wrapped[i] = m_[(dram + i) & 0xFFF];
+        from = wrapped;
     }
+    if (!api_.dma_from_dsp(mram & 0x01FFFFFFu, from, words)) report("DMA to %08x outside RAM", mram);
 }
 void JaudioDsp::copy_words(u32 from, u32 to, u32 count) {
     for (u32 i = 0; i < count; ++i) m_[(to + i) & 0xFFF] = m_[(from + i) & 0xFFF];

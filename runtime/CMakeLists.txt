@@ -1,4 +1,10 @@
 set(GC_STARLET_DIR "${GC_RECOMP_ROOT}/third_party/starlet" CACHE PATH "Starlet checkout")
+# Dolphin's DSP interpreter as the audio DSP (GCRT_DSP_LLE, runtime/src/dsp_lle.hpp), from
+# Starlet's DSP replayer; needs DOLPHIN_DIR. Development builds only: the result is GPL.
+option(GC_DSP_LLE "Build Dolphin's DSP LLE into the runtime (needs DOLPHIN_DIR)" OFF)
+if(GC_DSP_LLE)
+    set(STARLET_DSP_REPLAY ON CACHE BOOL "" FORCE)
+endif()
 if(NOT TARGET starlet_gx)
     add_subdirectory("${GC_STARLET_DIR}" "${CMAKE_BINARY_DIR}/starlet" EXCLUDE_FROM_ALL)
 endif()
@@ -31,6 +37,11 @@ target_compile_features(gcrt PUBLIC cxx_std_17)
 find_package(Threads REQUIRED)
 target_link_libraries(gcrt PUBLIC starlet_gx starlet_disc starlet_card starlet::dsp_recording Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(gcrt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+if(GC_DSP_LLE)
+    target_sources(gcrt PRIVATE src/dsp_lle.cpp)
+    target_link_libraries(gcrt PRIVATE dolphin_dsp_lle)
+    target_compile_definitions(gcrt PRIVATE GCRT_DSP_LLE)
+endif()
 
 # gc_recompile(<target> (DOL <dol> | DISC <iso>) SYMBOLS <symbols.txt> [CONFIG <cfg>] [FILES <n>]
 #              [RECOMPILER <path>] [FLAGS <gcrecomp flags>...])

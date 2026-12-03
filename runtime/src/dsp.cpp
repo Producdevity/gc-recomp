@@ -1,16 +1,21 @@
 // DSP interface: mailboxes, control/status, ARAM DMA, audio DMA, and the audio interface.
 // The DSP itself is not emulated: its boot ROM handshake is reproduced and the uploaded
 // microcode is identified by a hash of its IRAM image, then served by a host model.
+// GCRT_DSP_LLE runs Dolphin's DSP interpreter instead (dsp_lle.hpp).
 #include "gcrt/devices.hpp"
 #include "gcrt/dsp.hpp"
 #include "gcrt/gx.hpp"
 #include "gcrt/runtime.hpp"
 #include "gcrt/sampler.hpp"
 #include "starlet/dsp/recording.hpp"
+#ifdef GCRT_DSP_LLE
+#include "dsp_lle.hpp"
+#endif
 
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <vector>
 
 namespace gcrt {
@@ -19,10 +24,79 @@ namespace {
 // GCRT_DSP_RECORD=FILE records what the CPU hands the DSP model (tools/dsp_replay in Starlet).
 // The model then runs on the CPU thread, so the record keeps its order.
 starlet::dsp::Recorder recorder(kRamSize);
+#ifdef GCRT_DSP_LLE
+std::unique_ptr<DspLle> lle;
+#endif
 
 enum : std::uint16_t {
     CR_RES = 0x1, CR_PIINT = 0x2, CR_HALT = 0x4, CR_AIDINT = 0x8, CR_AIDINTMSK = 0x10, CR_ARINT = 0x20,
     CR_ARINTMSK = 0x40, CR_DSPINT = 0x80, CR_DSPINTMSK = 0x100, CR_DSPDMA = 0x200,
+};
+
+// The boot ROM's handshake, then the uploaded microcode's host model. Mails, interrupts and
+// DMA go to `out`: the CPU, or with the LLE the comparison.
+struct ModelDsp {
+    DspApi* out = nullptr;
+    bool booted = false, running = false;
+    std::vector<std::uint32_t> boot_mails;
+    Microcode* ucode = nullptr;
+
+    void reset() {
+        running = false;
+        booted = false;
+        boot_mails.clear();
+        ucode = nullptr;
+    }
+    void control(std::uint16_t v, bool halted_before, bool halted) {
+        if (v & CR_RES) reset();
+        if (halted_before && !halted) start();
+        if (!booted && !halted && !running) start();
+        if ((v & CR_PIINT) && ucode) ucode->cpu_interrupt();
+    }
+    // The boot ROM greets the CPU and waits for the task upload parameters.
+    void start() {
+        if (verbosity > 2) log("DSP: start (running %d)\n", running);
+        if (running) return;
+        running = true;
+        booted = false;
+        boot_mails.clear();
+        out->send_mail(0x8071FEED, false);
+    }
+    void receive(std::uint32_t mail) {
+        if (!booted) {
+            boot_mails.push_back(mail);
+            // 0x80F3A001 iram_mmem, 0x80F3C002 iram_addr, 0x80F3A002 iram_length,
+            // 0x80F3B002 dram, 0x80F3D001 init vector: ten mails in all.
+            if (boot_mails.size() == 10) boot();
+            return;
+        }
+        if (ucode) ucode->mail(mail);
+        else if (verbosity > 1) log("DSP: mail %08x to unknown microcode\n", mail);
+    }
+    void boot() {
+        // Boot ROM parameters as (command, value) pairs, in whatever order the game sends them.
+        std::uint32_t iram_mmem = 0, iram_length = 0, init_vector = 0;
+        for (std::size_t i = 0; i + 1 < boot_mails.size(); i += 2) {
+            switch (boot_mails[i]) {
+            case 0x80F3A001: iram_mmem = boot_mails[i + 1]; break;
+            case 0x80F3A002: iram_length = boot_mails[i + 1]; break;
+            case 0x80F3D001: init_vector = boot_mails[i + 1]; break;
+            default: break;
+            }
+        }
+        iram_mmem &= 0x3FFFFFFFu;
+        booted = true;
+        std::uint32_t hash = 0;
+        if (phys_ok(iram_mmem, iram_length)) {
+            recorder.main_access(iram_mmem, phys(iram_mmem), iram_length);
+            hash = ucode_hash(phys(iram_mmem), iram_length);
+        }
+        recorder.microcode(hash, iram_mmem, iram_length, static_cast<std::uint16_t>(init_vector));
+        ucode = create_microcode(hash, *out);
+        log("DSP: microcode %08x (%u bytes at %08x, entry %04x): %s\n", hash, iram_length, iram_mmem, init_vector,
+            ucode ? ucode->name() : "no model");
+        if (ucode) ucode->start();
+    }
 };
 
 struct DspInterface final : Device {
@@ -35,9 +109,9 @@ struct DspInterface final : Device {
     std::deque<std::pair<std::uint32_t, bool>> from_dsp;
     bool from_dsp_valid = false;
     std::uint32_t from_dsp_current = 0;
-    bool booted = false, running = false;
-    std::vector<std::uint32_t> boot_mails;
-    Microcode* ucode = nullptr;
+    ModelDsp model;
+    // With the LLE: the model runs on the same input for the comparison, or not at all.
+    bool model_enabled = true;
     EventId ai_event = 0;
     AudioSink sink;
     std::uint32_t ai_cr = 0, ai_vr = 0, ai_scnt = 0, ai_it = 0;
@@ -45,6 +119,16 @@ struct DspInterface final : Device {
     const char* name() const override { return "DSP"; }
 
     std::uint32_t read16(std::uint32_t o) override {
+#ifdef GCRT_DSP_LLE
+        if (lle) switch (o) {
+            case 0x00: return lle->cpu_mailbox() >> 16;
+            case 0x02: return lle->cpu_mailbox() & 0xFFFF;
+            case 0x04: return lle->read_mail_high();
+            case 0x06: return lle->read_mail_low();
+            case 0x0A: return (regs[5] & ~kDspLleControlMask) | (lle->read_control() & kDspLleControlMask);
+            default: break;
+            }
+#endif
         switch (o) {
         case 0x00: return ((to_dsp >> 16) & 0x7FFF) | (to_dsp_pending ? 0x8000 : 0);
         case 0x02: return to_dsp & 0xFFFF;
@@ -73,9 +157,17 @@ struct DspInterface final : Device {
         if (o >= 0x80) return;
         if (verbosity > 2 && o != 0x00 && o != 0x02) log("DSP: write %02x = %04x\n", o, v);
         switch (o) {
-        case 0x00: to_dsp = (to_dsp & 0xFFFF) | (v << 16); return;
+        case 0x00:
+            to_dsp = (to_dsp & 0xFFFF) | (v << 16);
+#ifdef GCRT_DSP_LLE
+            if (lle) lle->write_mail_high(static_cast<std::uint16_t>(v));
+#endif
+            return;
         case 0x02:
             to_dsp = (to_dsp & 0xFFFF0000u) | (v & 0xFFFF);
+#ifdef GCRT_DSP_LLE
+            if (lle) lle->write_mail_low(static_cast<std::uint16_t>(v));
+#endif
             receive(to_dsp);
             return;
         case 0x0A: control(static_cast<std::uint16_t>(v)); return;
@@ -105,38 +197,22 @@ struct DspInterface final : Device {
         // Clearing the init bit has the DSP load 4 KiB of code from 0x01000000.
         if ((regs[5] & 0x800) && !(v & 0x800)) recorder.main_access(0x01000000, phys(0x01000000), 0x1000);
         recorder.control(v);
+#ifdef GCRT_DSP_LLE
+        if (lle) lle->write_control(v);
+#endif
         std::uint16_t cr = regs[5];
         std::uint16_t clear = v & (CR_AIDINT | CR_ARINT | CR_DSPINT);
         cr = static_cast<std::uint16_t>((cr & (CR_AIDINT | CR_ARINT | CR_DSPINT | CR_DSPDMA)) & ~clear);
         cr |= v & ~(CR_AIDINT | CR_ARINT | CR_DSPINT | CR_DSPDMA | CR_RES);
         bool halted_before = regs[5] & CR_HALT;
         regs[5] = cr;
-        if (v & CR_RES) reset();
-        if (halted_before && !(cr & CR_HALT)) start();
-        if (!booted && !(cr & CR_HALT) && !running) start();
-        if ((v & CR_PIINT) && ucode) ucode->cpu_interrupt();
+        if ((v & CR_RES) && model_enabled) {
+            from_dsp.clear();
+            from_dsp_valid = false;
+            to_dsp_pending = false;
+        }
+        if (model_enabled) model.control(v, halted_before, cr & CR_HALT);
         interrupts_changed();
-    }
-
-    void reset() {
-        running = false;
-        booted = false;
-        boot_mails.clear();
-        from_dsp.clear();
-        from_dsp_valid = false;
-        to_dsp_pending = false;
-        ucode = nullptr;
-    }
-
-    // The boot ROM greets the CPU and waits for the task upload parameters.
-    void start() {
-        if (verbosity > 2) log("DSP: start (running %d)\n", running);
-        if (running) return;
-        running = true;
-        booted = false;
-        boot_mails.clear();
-        recorder.mail_out(0x8071FEED, false);
-        send(0x8071FEED, false);
     }
 
     void send(std::uint32_t mail, bool interrupt) {
@@ -158,43 +234,8 @@ struct DspInterface final : Device {
     void receive(std::uint32_t mail) {
         recorder.mail_in(mail);
         to_dsp_pending = false;
-        if (!booted) {
-            boot_mails.push_back(mail);
-            // 0x80F3A001 iram_mmem, 0x80F3C002 iram_addr, 0x80F3A002 iram_length,
-            // 0x80F3B002 dram, 0x80F3D001 init vector: ten mails in all.
-            if (boot_mails.size() == 10) boot();
-            return;
-        }
-        if (ucode) ucode->mail(mail);
-        else if (verbosity > 1) log("DSP: mail %08x to unknown microcode\n", mail);
+        if (model_enabled) model.receive(mail);
     }
-
-    void boot() {
-        // Boot ROM parameters as (command, value) pairs, in whatever order the game sends them.
-        std::uint32_t iram_mmem = 0, iram_length = 0, init_vector = 0;
-        for (std::size_t i = 0; i + 1 < boot_mails.size(); i += 2) {
-            switch (boot_mails[i]) {
-            case 0x80F3A001: iram_mmem = boot_mails[i + 1]; break;
-            case 0x80F3A002: iram_length = boot_mails[i + 1]; break;
-            case 0x80F3D001: init_vector = boot_mails[i + 1]; break;
-            default: break;
-            }
-        }
-        iram_mmem &= 0x3FFFFFFFu;
-        booted = true;
-        std::uint32_t hash = 0;
-        if (phys_ok(iram_mmem, iram_length)) {
-            recorder.main_access(iram_mmem, phys(iram_mmem), iram_length);
-            hash = ucode_hash(phys(iram_mmem), iram_length);
-        }
-        recorder.microcode(hash, iram_mmem, iram_length, static_cast<std::uint16_t>(init_vector));
-        ucode = create_microcode(hash, *this_api());
-        log("DSP: microcode %08x (%u bytes at %08x, entry %04x): %s\n", hash, iram_length, iram_mmem, init_vector,
-            ucode ? ucode->name() : "no model");
-        if (ucode) ucode->start();
-    }
-
-    DspApi* this_api();
 
     void aram_dma() {
         std::uint32_t mm = ((std::uint32_t(regs[0x20 / 2]) << 16) | regs[0x22 / 2]) & 0x03FFFFE0u;
@@ -243,7 +284,7 @@ struct DspInterface final : Device {
         interrupts_changed();
     }
 
-    // ---- Audio DMA ----
+        // ---- Audio DMA ----
     std::uint64_t ai_started = 0, ai_period = 0, ai_due = 0;
     unsigned rate() const { return (ai_cr & 0x40) ? 32000 : 48000; }
     std::uint32_t ai_blocks() const { return regs[0x36 / 2] & 0x7FFF; }
@@ -314,9 +355,26 @@ struct Api final : DspApi {
     unsigned output_rate() override { return dsp.rate(); }
 };
 Api api;
-DspInterface* self = &dsp;
 
-DspApi* DspInterface::this_api() { return &api; }
+#ifdef GCRT_DSP_LLE
+// The model beside the LLE: it reads main memory as the LLE left it, and its outputs go to
+// the comparison only.
+struct CompareApi final : DspApi {
+    void send_mail(std::uint32_t mail, bool interrupt) override { lle->model_mail(mail, interrupt); }
+    void raise_interrupt() override { lle->model_interrupt(); }
+    std::uint8_t* main_memory(std::uint32_t address, std::uint32_t size) override {
+        return phys_ok(address, size) ? phys(address) : nullptr;
+    }
+    bool dma_from_dsp(std::uint32_t address, const std::uint16_t* words, std::uint32_t count) override {
+        if (!phys_ok(address, count * 2)) return false;
+        lle->model_dma(address, words, count);
+        return true;
+    }
+    std::uint8_t* aram_memory() override { return aram(); }
+    unsigned output_rate() override { return dsp.rate(); }
+};
+CompareApi compare_api;
+#endif
 
 // Audio interface registers (0xCC006C00). The streaming sample counter runs at the
 // streaming rate (AFR: 48 or 32 kHz) while PSTAT is set.
@@ -367,7 +425,29 @@ AudioInterface ai;
 
 } // namespace
 
-bool dsp_recording() { return recorder.active(); }
+bool dsp_models_inline() {
+#ifdef GCRT_DSP_LLE
+    if (lle) return true;
+#endif
+    return recorder.active();
+}
+
+bool DspApi::dma_from_dsp(std::uint32_t address, const std::uint16_t* words, std::uint32_t count) {
+    std::uint8_t* p = main_memory(address, count * 2);
+    if (!p) return false;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        p[i * 2] = static_cast<std::uint8_t>(words[i] >> 8);
+        p[i * 2 + 1] = static_cast<std::uint8_t>(words[i]);
+    }
+    return true;
+}
+
+void dsp_finish() {
+#ifdef GCRT_DSP_LLE
+    if (lle) lle->finish();
+#endif
+    recorder.close();
+}
 
 std::uint32_t ucode_hash(const std::uint8_t* data, std::uint32_t size) {
     std::uint32_t h = 2166136261u;
@@ -379,11 +459,27 @@ std::uint32_t ucode_hash(const std::uint8_t* data, std::uint32_t size) {
 }
 
 void dsp_init(AudioSink sink) {
-    (void)self;
     dsp.sink = std::move(sink);
+    dsp.model.out = &api;
     if (const char* path = std::getenv("GCRT_DSP_RECORD")) {
         if (!recorder.open(path)) fatal("GCRT_DSP_RECORD: cannot write %s", path);
         std::atexit([] { recorder.close(); });
+    }
+    if (const char* rom = std::getenv("GCRT_DSP_LLE")) {
+#ifdef GCRT_DSP_LLE
+        if (recorder.active()) fatal("GCRT_DSP_LLE and GCRT_DSP_RECORD exclude each other");
+        lle = create_dsp_lle(rom, std::getenv("GCRT_DSP_COMPARE"), [] {
+            dsp.regs[5] |= CR_DSPINT;
+            interrupts_changed();
+        });
+        if (!lle) fatal("GCRT_DSP_LLE: no dsp_rom.bin and dsp_coef.bin in %s", rom);
+        dsp.model_enabled = lle->comparing();
+        dsp.model.out = &compare_api;
+        log("DSP: Dolphin's DSP LLE%s\n", dsp.model_enabled ? ", model compared" : "");
+#else
+        (void)rom;
+        fatal("GCRT_DSP_LLE: built without GC_DSP_LLE");
+#endif
     }
     dsp.regs[5] = CR_HALT;
     register_device(0x5000, 0x200, &dsp);

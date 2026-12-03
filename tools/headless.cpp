@@ -8,6 +8,7 @@
 // nav.hpp. GCRT_SLOW_MS adds guest time per field in virtual-time runs.
 #include "gcrt/gcrt.hpp"
 #include "gcrt/devices.hpp"
+#include "gcrt/dsp.hpp"
 #ifdef GCRT_TRANSLATED
 #include "gcbe/loader.h"
 #endif
@@ -117,6 +118,7 @@ int main(int argc, char** argv) {
         }
         nav.on_exit([](int status) {
             gcrt::memory_cards_flush();
+            gcrt::dsp_finish();
             finish_wav();
             std::fflush(nullptr);
             std::_Exit(status);
@@ -147,6 +149,7 @@ int main(int argc, char** argv) {
             if (std::getenv("GCRT_SAMPLE")) gcrt::sampler_report(30);
             if (const char* dump = std::getenv("GCRT_SAMPLE_DUMP")) gcrt::sampler_dump(dump);
             gcrt::memory_cards_flush();
+            gcrt::dsp_finish();
             finish_wav();
             std::printf("headless: done after %.1f s of guest time\n", seconds);
             std::fflush(nullptr);
@@ -172,7 +175,8 @@ int main(int argc, char** argv) {
     if (!gcrt::virtual_time) std::thread([seconds] {
         std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>(seconds * 1000)));
         if (std::getenv("GCRT_SAMPLE")) gcrt::sampler_report(30);
-        finish_wav();
+        gcrt::dsp_finish();
+            finish_wav();
         gcrt::memory_cards_flush();
         std::printf("headless: done after %.1f s\n", seconds);
         std::fflush(nullptr);

@@ -85,7 +85,7 @@ private:
     void subframe() {
         if (next_ >= subframes_) return;
         ++next_;
-        if (virtual_time || dsp_recording()) {
+        if (virtual_time || dsp_models_inline()) {
             render();
             api_.raise_interrupt();
             return;
