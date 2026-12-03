@@ -1,12 +1,14 @@
 // Mailbox protocol of the early JAudio DSP microcode that Luigi's Mansion uploads
 // (GLME01, 6112 bytes, IRAM hash 0x64d75375); the signal path is jaudio_dsp.cpp.
 //
-// Commands are a header mail and operands; the CPU then polls for one reply mail,
-// skipping 0x88881357: 0x80 start (1 word), 0x81 setup (5: voice count, voice table,
+// The microcode greets with 0x88881111. Commands are a header mail, whose bits 24-30 pick
+// the handler, and operands: 0x80 nop (1 mail), 0x81 setup (5: voice count, voice table,
 // render tables, ADPCM coefficients, effect lines), 0x82 frame (3: sub-frames and Q4.12
-// mixer level, left and right PCM buffers), 0x8B table load (2).
-// A bare 0 mail renders the next 80-sample sub-frame of the current frame and raises the
-// DSP interrupt without a mail; the CPU answers with the next 0 after updating its voices.
+// mixer level, left and right PCM buffers), 0x8B table load (2). Each is acked with
+// 0x80000000 | its handler's address, 0x62 + 2 * command; a frame is acked with its
+// sub-frame count instead, and 0x83 is not acked.
+// Inside a frame, each mail renders the next 80-sample sub-frame and raises the DSP
+// interrupt without a mail; the CPU answers with the next 0 after updating its voices.
 // The render runs on a DSP thread, in parallel with the CPU as on the console, and the
 // interrupt follows its end; with virtual time it runs inline. A frame's sub-frames come
 // back to back, so each side spins briefly before blocking and wakes the other only when
@@ -34,15 +36,15 @@ public:
     void start() override {
         wait_idle();
         dsp_.reset();
-        api_.send_mail(0x88880000u, false);
+        api_.send_mail(0x88881111u, false);
     }
     void mail(std::uint32_t value) override {
         wait_idle();
-        if (words_.empty() && value == 0) {
+        if (next_ < subframes_) {
             subframe();
             return;
         }
-        if (words_.empty()) expected_ = length(value >> 24);
+        if (words_.empty()) expected_ = length((value >> 24) & 0x7F);
         words_.push_back(value);
         if (words_.size() < expected_) return;
         execute();
@@ -52,30 +54,32 @@ public:
 private:
     static std::size_t length(std::uint32_t opcode) {
         switch (opcode) {
-        case 0x81: return 5;
-        case 0x82: return 3;
-        case 0x8B: return 2;
+        case 0x01: return 5;
+        case 0x02: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0C: return 3;
+        case 0x0A: case 0x0B: return 2;
         default: return 1;
         }
     }
     void execute() {
-        std::uint32_t opcode = words_[0] >> 24;
-        switch (opcode) {
-        case 0x81: dsp_.setup(words_[0] & 0xFFFF, words_[1], words_[2], words_[3], words_[4]); break;
-        case 0x82:
+        const std::uint32_t command = (words_[0] >> 24) & 0x7F;
+        switch (command) {
+        case 0x01: dsp_.setup(words_[0] & 0xFFFF, words_[1], words_[2], words_[3], words_[4]); break;
+        case 0x02:
             subframes_ = (words_[0] >> 16) & 0xFF;
             next_ = 0;
             dsp_.begin_frame(words_[1], words_[2], words_[0] & 0xFFFF);
-            break;
-        case 0x80:
-        case 0x8B:
+            api_.send_mail(0x80000000u | subframes_, false);
+            return;
+        case 0x03: return;
+        case 0x00:
+        case 0x0B:
             break;
         default:
             if (!reported_) log("DSP: Jaudio command %08x not modelled\n", words_[0]);
             reported_ = true;
             break;
         }
-        api_.send_mail(0x88880000u | opcode, false);
+        api_.send_mail(0x80000062u + 2 * command, false);
     }
     void render() {
         dsp_.prepare_block();
@@ -83,7 +87,6 @@ private:
         dsp_.finish_block();
     }
     void subframe() {
-        if (next_ >= subframes_) return;
         ++next_;
         if (virtual_time || dsp_models_inline()) {
             render();
