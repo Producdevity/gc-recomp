@@ -80,13 +80,13 @@ compare state and memory (`tests/gcbe_fuzz_*`).
   SDK's commands, reports itself unlocked, and signals program and erase completion with
   its EXI interrupt; SRAM's flash IDs are derived from each card's header so that any
   formatted card mounts. Images are written shortly after the last change and on exit.
-- **DSP microcode** is identified by a hash of the uploaded IRAM image and served by a
-  host model (`runtime/src/ucode.cpp`). Both games' JAudio microcodes run on one engine
-  (`runtime/src/jaudio_dsp.cpp`) that keeps the DSP's data memory and follows the
+- **DSP microcode** is identified by a hash of the uploaded IRAM image and served by
+  Starlet's host model (`starlet::dsp`, `starlet/dsp/microcode.hpp`). Both games' JAudio
+  microcodes run on one engine that keeps the DSP's data memory and follows the
   microcode's mixing arithmetic: AFC/PCM sources and oscillators, resampling, filters,
   sends with ramps, surround folds, reverb/echo and chorus lines. The per-game mail
-  protocols are `jaudio.cpp` (Luigi's Mansion's early JAudio) and `jasystem.cpp`
-  (Sunshine's JASystem).
+  protocols are Starlet's `src/dsp/jaudio_early.cpp` (Luigi's Mansion) and
+  `src/dsp/jasystem.cpp` (Sunshine).
 - **Graphics.** Gather-pipe bursts land in the CPU FIFO in guest memory like the
   hardware's; while the command processor is linked to that FIFO they also go to
   Starlet's decoder. Draw-done and token BP writes raise pixel-engine interrupts; copy

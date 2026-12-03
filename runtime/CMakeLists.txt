@@ -22,20 +22,16 @@ add_library(gcrt STATIC
     src/gx_starlet.cpp
     src/input.cpp
     src/io.cpp
-    src/jaudio.cpp
-    src/jaudio_dsp.cpp
-    src/jasystem.cpp
     src/memory.cpp
     src/natives.cpp
     src/os.cpp
     src/sampler.cpp
     src/si.cpp
-    src/ucode.cpp
     src/vi.cpp)
 target_include_directories(gcrt PUBLIC include)
 target_compile_features(gcrt PUBLIC cxx_std_17)
 find_package(Threads REQUIRED)
-target_link_libraries(gcrt PUBLIC starlet_gx starlet_disc starlet_card starlet::dsp_recording Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(gcrt PUBLIC starlet_gx starlet_disc starlet_card starlet::dsp starlet::dsp_recording Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(gcrt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 if(GC_DSP_LLE)
     target_sources(gcrt PRIVATE src/dsp_lle.cpp)

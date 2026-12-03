@@ -2,8 +2,8 @@
 // audio DSP, and the comparison of a host model against it. See dsp_lle.hpp.
 #include "dsp_lle.hpp"
 
-#include "gcrt/dsp.hpp"
 #include "gcrt/runtime.hpp"
+#include "starlet/dsp/microcode.hpp"
 
 #include "Common/CommonTypes.h"
 #include "Core/DSP/DSPCaptureLogger.h"
@@ -480,7 +480,7 @@ public:
         if (compare_) compare_->lle_dma(address, words, count);
     }
     void code_loaded(const u8* code, size_t size) {
-        const u32 hash = ucode_hash(code, u32(size));
+        const u32 hash = starlet::dsp::microcode_hash(code, u32(size));
         log("DSP LLE: microcode loaded, %zu bytes, hash %08x\n", size, hash);
         if (const char* dir = std::getenv("GCRT_DSP_LLE_DUMP")) {
             char path[1024];
