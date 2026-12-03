@@ -26,6 +26,8 @@ public:
     virtual void cpu_interrupt() {}
 };
 
+// GCRT_DSP_RECORD is set: microcode models run on the CPU thread.
+bool dsp_recording();
 std::uint32_t ucode_hash(const std::uint8_t* data, std::uint32_t size);
 // Returns nullptr for an unknown microcode.
 Microcode* create_microcode(std::uint32_t hash, DspApi&);

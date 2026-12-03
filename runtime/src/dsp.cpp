@@ -6,13 +6,19 @@
 #include "gcrt/gx.hpp"
 #include "gcrt/runtime.hpp"
 #include "gcrt/sampler.hpp"
+#include "starlet/dsp/recording.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <vector>
 
 namespace gcrt {
 namespace {
+
+// GCRT_DSP_RECORD=FILE records what the CPU hands the DSP model (tools/dsp_replay in Starlet).
+// The model then runs on the CPU thread, so the record keeps its order.
+starlet::dsp::Recorder recorder(kRamSize);
 
 enum : std::uint16_t {
     CR_RES = 0x1, CR_PIINT = 0x2, CR_HALT = 0x4, CR_AIDINT = 0x8, CR_AIDINTMSK = 0x10, CR_ARINT = 0x20,
@@ -96,6 +102,9 @@ struct DspInterface final : Device {
     }
 
     void control(std::uint16_t v) {
+        // Clearing the init bit has the DSP load 4 KiB of code from 0x01000000.
+        if ((regs[5] & 0x800) && !(v & 0x800)) recorder.main_access(0x01000000, phys(0x01000000), 0x1000);
+        recorder.control(v);
         std::uint16_t cr = regs[5];
         std::uint16_t clear = v & (CR_AIDINT | CR_ARINT | CR_DSPINT);
         cr = static_cast<std::uint16_t>((cr & (CR_AIDINT | CR_ARINT | CR_DSPINT | CR_DSPDMA)) & ~clear);
@@ -126,6 +135,7 @@ struct DspInterface final : Device {
         running = true;
         booted = false;
         boot_mails.clear();
+        recorder.mail_out(0x8071FEED, false);
         send(0x8071FEED, false);
     }
 
@@ -146,6 +156,7 @@ struct DspInterface final : Device {
     }
 
     void receive(std::uint32_t mail) {
+        recorder.mail_in(mail);
         to_dsp_pending = false;
         if (!booted) {
             boot_mails.push_back(mail);
@@ -172,7 +183,11 @@ struct DspInterface final : Device {
         iram_mmem &= 0x3FFFFFFFu;
         booted = true;
         std::uint32_t hash = 0;
-        if (phys_ok(iram_mmem, iram_length)) hash = ucode_hash(phys(iram_mmem), iram_length);
+        if (phys_ok(iram_mmem, iram_length)) {
+            recorder.main_access(iram_mmem, phys(iram_mmem), iram_length);
+            hash = ucode_hash(phys(iram_mmem), iram_length);
+        }
+        recorder.microcode(hash, iram_mmem, iram_length, static_cast<std::uint16_t>(init_vector));
         ucode = create_microcode(hash, *this_api());
         log("DSP: microcode %08x (%u bytes at %08x, entry %04x): %s\n", hash, iram_length, iram_mmem, init_vector,
             ucode ? ucode->name() : "no model");
@@ -203,6 +218,7 @@ struct DspInterface final : Device {
         std::uint32_t mode = regs[0x12 / 2] & 7;
         std::uint32_t decoded = 0x200000u << std::min<std::uint32_t>(mode, 4);
         std::uint8_t* a = aram();
+        std::uint32_t run = 0, run_length = 0;
         for (std::uint32_t done = 0; done < length; ++done) {
             std::uint32_t at = ar + done;
             bool present = at < std::max(decoded, 0x200000u);
@@ -210,8 +226,17 @@ struct DspInterface final : Device {
             else present = present && at < kAramSize;
             at &= kAramSize - 1;
             if (to_main) phys(mm)[done] = present ? a[at] : 0;
-            else if (present) a[at] = phys(mm)[done];
+            else if (present) {
+                a[at] = phys(mm)[done];
+                if (run_length && run + run_length != at) {
+                    recorder.aram_write(run, a + run, run_length);
+                    run_length = 0;
+                }
+                if (!run_length) run = at;
+                ++run_length;
+            }
         }
+        if (run_length) recorder.aram_write(run, a + run, run_length);
         regs[0x2A / 2] = 0;
         regs[0x28 / 2] &= 0x8000;
         regs[5] |= CR_ARINT;
@@ -271,13 +296,19 @@ struct DspInterface final : Device {
 DspInterface dsp;
 
 struct Api final : DspApi {
-    void send_mail(std::uint32_t mail, bool interrupt) override { dsp.send(mail, interrupt); }
+    void send_mail(std::uint32_t mail, bool interrupt) override {
+        recorder.mail_out(mail, interrupt);
+        dsp.send(mail, interrupt);
+    }
     void raise_interrupt() override {
+        recorder.interrupt();
         dsp.regs[5] |= CR_DSPINT;
         interrupts_changed();
     }
     std::uint8_t* main_memory(std::uint32_t address, std::uint32_t size) override {
-        return phys_ok(address, size) ? phys(address) : nullptr;
+        if (!phys_ok(address, size)) return nullptr;
+        recorder.main_access(address, phys(address), size);
+        return phys(address);
     }
     std::uint8_t* aram_memory() override { return aram(); }
     unsigned output_rate() override { return dsp.rate(); }
@@ -336,6 +367,8 @@ AudioInterface ai;
 
 } // namespace
 
+bool dsp_recording() { return recorder.active(); }
+
 std::uint32_t ucode_hash(const std::uint8_t* data, std::uint32_t size) {
     std::uint32_t h = 2166136261u;
     for (std::uint32_t i = 0; i < size; ++i) {
@@ -348,6 +381,10 @@ std::uint32_t ucode_hash(const std::uint8_t* data, std::uint32_t size) {
 void dsp_init(AudioSink sink) {
     (void)self;
     dsp.sink = std::move(sink);
+    if (const char* path = std::getenv("GCRT_DSP_RECORD")) {
+        if (!recorder.open(path)) fatal("GCRT_DSP_RECORD: cannot write %s", path);
+        std::atexit([] { recorder.close(); });
+    }
     dsp.regs[5] = CR_HALT;
     register_device(0x5000, 0x200, &dsp);
     register_device(0x6C00, 0x20, &ai);
