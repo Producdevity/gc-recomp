@@ -5,6 +5,14 @@
 // GCRT_DSP_COMPARE=FILE also runs the host model on the same CPU input. The model's
 // mails, interrupts and DMA to main memory go to the comparison, never to the game; the
 // file gets one line per render command and a summary.
+//
+// GCRT_DSP_PROBE=PC,... (hex) with the comparison steps the LLE to each of these PCs in
+// turn as the model reaches its matching checkpoint, compares data memory and copies the
+// LLE's into the model, so a difference shows where it starts. GCRT_DSP_PROBE_VOICE names
+// the per-voice PC, GCRT_DSP_PROBE_LINES caps the report (500).
+//
+// Diagnostics: GCRT_DSP_LLE_WATCH=PC,... logs PC arrivals, GCRT_DSP_LLE_TRACE=1 logs mails
+// and interrupts (2 adds DMA), GCRT_DSP_LLE_DUMP=DIR saves each uploaded microcode.
 #pragma once
 
 #include <cstdint>
@@ -34,6 +42,7 @@ public:
     virtual void model_mail(std::uint32_t mail, bool interrupt) = 0;
     virtual void model_interrupt() = 0;
     virtual void model_dma(std::uint32_t address, const std::uint16_t* words, std::uint32_t count) = 0;
+    virtual void model_checkpoint(std::uint16_t* dram) = 0;
     virtual void finish() = 0;
 };
 

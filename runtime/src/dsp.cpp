@@ -372,6 +372,7 @@ struct CompareApi final : DspApi {
     }
     std::uint8_t* aram_memory() override { return aram(); }
     unsigned output_rate() override { return dsp.rate(); }
+    void checkpoint(std::uint16_t* dram) override { lle->model_checkpoint(dram); }
 };
 CompareApi compare_api;
 #endif

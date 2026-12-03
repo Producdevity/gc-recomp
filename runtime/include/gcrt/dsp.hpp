@@ -17,6 +17,9 @@ public:
     virtual bool dma_from_dsp(std::uint32_t address, const std::uint16_t* words, std::uint32_t count);
     virtual std::uint8_t* aram_memory() = 0;
     virtual unsigned output_rate() = 0;
+    // The model's 4K-word data memory at a point the comparison can match in the
+    // microcode (GCRT_DSP_PROBE); the comparison may overwrite it.
+    virtual void checkpoint(std::uint16_t* /*dram*/) {}
 };
 
 class Microcode {

@@ -72,12 +72,52 @@ public:
     void lle_dma(u32 address, const u16* words, u32 count) { dma_from(0, address, words, count); }
     void model_dma(u32 address, const u16* words, u32 count) { dma_from(1, address, words, count); }
 
+    // Data memory at a probe point. Luigi's Mansion's microcode keeps the voice index and
+    // type at 0x354 and 0x480, and command operands and loop state the model does not keep
+    // at 0x340-0x38F and 0x3A0-0x3A2.
+    void probe(u16 pc, const u16* lle, const u16* model) {
+        std::lock_guard<std::mutex> lock(mu_);
+        Probe& p = probes_[pc];
+        ++p.points;
+        u32 count = 0;
+        char ranges[512];
+        int used = 0, listed = 0;
+        const auto same = [&](u32 a) { return lle[a] == model[a] || (a >= 0x340 && a < 0x390) || (a >= 0x3A0 && a < 0x3A3); };
+        for (u32 a = 0; a < 0x1000;) {
+            if (same(a)) {
+                ++a;
+                continue;
+            }
+            u32 b = a;
+            while (b < 0x1000 && !same(b)) ++b;
+            count += b - a;
+            if (listed++ < 8 && used < 400)
+                used += std::snprintf(ranges + used, sizeof ranges - used, " %03x-%03x(%04x/%04x)", a, b - 1, lle[a],
+                                      model[a]);
+            a = b;
+        }
+        if (!count) return;
+        ++p.differ;
+        const u16 type = lle[0x480];
+        if (pc_is_voice(pc)) ++p.types[type];
+        if (printed_++ < probe_lines_)
+            std::fprintf(out_, "probe frame %llu pc %04x voice %u type %02x: %u words differ (LLE/model):%s\n",
+                         (unsigned long long)current_, pc, lle[0x354], type, count, ranges);
+    }
+    void set_voice_probe(u16 pc) { voice_pc_ = pc; }
+
     // From the exit path, which may be another thread.
     void finish() {
         std::lock_guard<std::mutex> lock(mu_);
         if (finished_) return;
         finished_ = true;
         flush(~0ull);
+        for (const auto& [pc, p] : probes_) {
+            std::fprintf(out_, "probe pc %04x: %llu points, %llu differ", pc, (unsigned long long)p.points,
+                         (unsigned long long)p.differ);
+            for (const auto& [type, n] : p.types) std::fprintf(out_, "; type %02x %llu", type, (unsigned long long)n);
+            std::fprintf(out_, "\n");
+        }
         std::fprintf(out_,
                      "summary: %llu render commands, mails %llu compared %llu differ %llu only-LLE %llu only-model; "
                      "interrupts LLE %llu model %llu; output %llu words %llu differ (max %d); voice %llu words %llu "
@@ -291,6 +331,15 @@ private:
     u32 voice_table_ = 0, voice_end_ = 0;
     u64 current_ = 0, renders_ = 0;
     u32 syncs_left_ = 0;
+    struct Probe {
+        u64 points = 0, differ = 0;
+        std::map<u16, u64> types;
+    };
+    std::map<u16, Probe> probes_;
+    u16 voice_pc_ = 0xFFFF;
+    bool pc_is_voice(u16 pc) const { return pc == voice_pc_; }
+    u64 printed_ = 0;
+    const u64 probe_lines_ = std::getenv("GCRT_DSP_PROBE_LINES") ? std::strtoull(std::getenv("GCRT_DSP_PROBE_LINES"), nullptr, 0) : 500;
     int greeted_[2] = {};
     std::map<u64, Frame> frames_;
     std::deque<std::pair<u32, u64>> mails_[2];
@@ -318,6 +367,8 @@ public:
         DSP::InitInstructionTable();
         if (!core_.Initialize(opts)) return false;
         origin_ = now_ns();
+        if (const char* v = std::getenv("GCRT_DSP_PROBE_VOICE"); v && compare_)
+            compare_->set_voice_probe(u16(std::strtoul(v, nullptr, 16)));
         schedule_slice();
         return true;
     }
@@ -325,17 +376,22 @@ public:
     void advance() override {
         const u64 target = (now_ns() - origin_) * kDspHz / 1000000000ull;
         if (target <= cycles_) return;
+        if (probing_) {
+            // One instruction per cycle, holding at a probe point the model has not reached.
+            while (!hold_ && cycles_ < target) {
+                step();
+                if (probe_[core_.DSPState().pc] && ++lle_points_ > model_points_) hold_ = true;
+            }
+            DSPReplay::time_base = cycles_;
+            return;
+        }
         u64 owed = target - cycles_;
         cycles_ = target;
         DSPReplay::time_base = target;
         // The interpreter returns early from idle loops, as in Dolphin: the rest is idle.
         if (!watch_.empty()) {
-            for (; owed; --owed) {
-                const u16 pc = core_.DSPState().pc;
-                if (watch_.count(pc) && pc != last_watch_) log("DSP LLE %.6f: pc %04x\n", now_ns() / 1e9, pc);
-                last_watch_ = pc;
-                core_.GetInterpreter().RunCyclesThread(1);
-            }
+            cycles_ -= owed;
+            while (owed--) step();
             return;
         }
         while (owed) {
@@ -389,6 +445,26 @@ public:
     }
     void model_interrupt() override { compare_->model_interrupt(); }
     void model_dma(u32 address, const u16* words, u32 count) override { compare_->model_dma(address, words, count); }
+    // The LLE runs ahead of guest time to the model's probe point if needed; then the model
+    // continues from the LLE's data memory, so each difference shows where it starts.
+    void model_checkpoint(u16* dram) override {
+        if (!probing_) return;
+        ++model_points_;
+        for (u64 n = 0; !hold_ && n < 100000000; ++n) {
+            step();
+            if (probe_[core_.DSPState().pc] && ++lle_points_ == model_points_) hold_ = true;
+        }
+        if (!hold_ || lle_points_ != model_points_) {
+            log("DSP LLE: probe %llu not reached (LLE at %llu, pc %04x); probing stops\n",
+                (unsigned long long)model_points_, (unsigned long long)lle_points_, core_.DSPState().pc);
+            probing_ = hold_ = false;
+            return;
+        }
+        const u16* lle = core_.DSPState().dram;
+        compare_->probe(core_.DSPState().pc, lle, dram);
+        std::memcpy(dram, lle, 0x1000 * sizeof(u16));
+        hold_ = false;
+    }
     void finish() override {
         if (compare_) compare_->finish();
     }
@@ -434,6 +510,14 @@ private:
     }
 
     // DSPCaptureLogger: the DSP's mails to the CPU, as the low half completes them.
+    void step() {
+        core_.GetInterpreter().RunCyclesThread(1);
+        ++cycles_;
+        const u16 pc = core_.DSPState().pc;
+        if (!watch_.empty() && watch_.count(pc) && pc != last_watch_) log("DSP LLE %.6f: pc %04x\n", now_ns() / 1e9, pc);
+        last_watch_ = pc;
+    }
+
     void LogIFXRead(u16, u16) override {}
     void LogIFXWrite(u16 address, u16 value) override {
         if ((address & 0xFF) != DSP::DSP_DMBL) return;
@@ -449,6 +533,18 @@ private:
     u64 origin_ = 0, cycles_ = 0;
     u16 mail_high_ = 0;
     // GCRT_DSP_LLE_TRACE=1 logs mails and interrupts, 2 also DMA to main memory.
+    // GCRT_DSP_PROBE=PC,... (hex): lockstep data memory comparison at these microcode
+    // addresses, matched in order with the model's checkpoints; GCRT_DSP_PROBE_VOICE=PC
+    // names the per-voice one.
+    std::vector<bool> probe_ = parse_probe();
+    bool probing_ = compare_ && std::getenv("GCRT_DSP_PROBE"), hold_ = false;
+    u64 lle_points_ = 0, model_points_ = 0;
+    static std::vector<bool> parse_probe() {
+        std::vector<bool> out(0x10000);
+        const char* w = std::getenv("GCRT_DSP_PROBE");
+        for (char* end; w && *w; w = *end ? end + 1 : end) out[std::strtoul(w, &end, 16) & 0xFFFF] = true;
+        return out;
+    }
     std::set<u16> watch_ = parse_watch();
     u16 last_watch_ = 0xFFFF;
     static std::set<u16> parse_watch() {
