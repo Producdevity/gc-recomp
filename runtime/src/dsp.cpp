@@ -33,6 +33,7 @@ std::unique_ptr<DspLle> lle;
 
 // Recording, the LLE comparison and virtual time need the model on the CPU thread, so its
 // work falls between the CPU events that bound it; GCRT_DSP_INLINE=1 asks for that too.
+// Recording and the LLE probe also need every word the microcode reads.
 // GCRT_NOMIX=1 renders no voices (diagnostics).
 starlet::dsp::Options model_options() {
     starlet::dsp::Options options;
@@ -41,6 +42,7 @@ starlet::dsp::Options model_options() {
 #ifdef GCRT_DSP_LLE
     if (lle) options.render_inline = true;
 #endif
+    options.full_reads = recorder.active() || std::getenv("GCRT_DSP_PROBE");
     options.skip_voices = std::getenv("GCRT_NOMIX") != nullptr;
     return options;
 }
