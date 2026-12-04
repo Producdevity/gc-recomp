@@ -47,14 +47,22 @@ starlet::dsp::Options model_options() {
 
 enum : std::uint16_t {
     CR_RES = 0x1, CR_PIINT = 0x2, CR_HALT = 0x4, CR_AIDINT = 0x8, CR_AIDINTMSK = 0x10, CR_ARINT = 0x20,
-    CR_ARINTMSK = 0x40, CR_DSPINT = 0x80, CR_DSPINTMSK = 0x100, CR_DSPDMA = 0x200,
+    CR_ARINTMSK = 0x40, CR_DSPINT = 0x80, CR_DSPINTMSK = 0x100, CR_DSPDMA = 0x200, CR_INIT = 0x800,
 };
+
+// Clearing the init bit has the DSP run 4 KiB of code loaded from 0x01000000.
+constexpr std::uint32_t kInitCodeAddress = 0x01000000;
+// The OS's audio init code (__OSInitAudioSystem, 128 bytes) mails 0x80544348 and halts.
+constexpr std::uint32_t kOsInitCodeHash = 0x0F13C74C;
+constexpr std::uint32_t kOsInitCodeSize = 0x80;
 
 // The boot ROM's handshake, then the uploaded microcode's host model. Mails, interrupts and
 // DMA go to `out`: the CPU, or with the LLE the comparison.
 struct ModelDsp {
     starlet::dsp::Host* out = nullptr;
     bool booted = false, running = false;
+    // The DSP runs code the CPU had it load instead of its boot ROM.
+    bool loaded_code = false;
     std::vector<std::uint32_t> boot_mails;
     std::unique_ptr<Microcode> ucode;
 
@@ -64,12 +72,18 @@ struct ModelDsp {
 
     void reset() {
         running = false;
+        loaded_code = false;
         booted = false;
         boot_mails.clear();
         ucode = nullptr;
     }
-    void control(std::uint16_t v, bool halted_before, bool halted) {
+    void control(std::uint16_t v, bool halted_before, bool halted, bool load) {
         if (v & CR_RES) reset();
+        if (load) {
+            loaded_code = true;
+            running = false;
+            booted = false;
+        }
         if (halted_before && !halted) start();
         if (!booted && !halted && !running) start();
         if ((v & CR_PIINT) && ucode) ucode->cpu_interrupt();
@@ -81,6 +95,14 @@ struct ModelDsp {
         running = true;
         booted = false;
         boot_mails.clear();
+        if (loaded_code && phys_ok(kInitCodeAddress, kOsInitCodeSize)) {
+            const std::uint32_t hash = starlet::dsp::microcode_hash(phys(kInitCodeAddress), kOsInitCodeSize);
+            if (hash == kOsInitCodeHash) {
+                out->send_mail(0x80544348, false);
+                return;
+            }
+            log("DSP: init code %08x not modelled; the boot ROM greets instead\n", hash);
+        }
         out->send_mail(0x8071FEED, false);
     }
     void receive(std::uint32_t mail) {
@@ -215,8 +237,8 @@ struct DspInterface final : Device {
     }
 
     void control(std::uint16_t v) {
-        // Clearing the init bit has the DSP load 4 KiB of code from 0x01000000.
-        if ((regs[5] & 0x800) && !(v & 0x800)) recorder.main_access(0x01000000, phys(0x01000000), 0x1000);
+        const bool load = (regs[5] & CR_INIT) && !(v & CR_INIT);
+        if (load) recorder.main_access(kInitCodeAddress, phys(kInitCodeAddress), 0x1000);
         recorder.control(v);
 #ifdef GCRT_DSP_LLE
         if (lle) lle->write_control(v);
@@ -232,7 +254,7 @@ struct DspInterface final : Device {
             from_dsp_valid = false;
             to_dsp_pending = false;
         }
-        if (model_enabled) model.control(v, halted_before, cr & CR_HALT);
+        if (model_enabled) model.control(v, halted_before, cr & CR_HALT, load);
         interrupts_changed();
     }
 
@@ -485,7 +507,8 @@ void dsp_init(AudioSink sink) {
         fatal("GCRT_DSP_LLE: built without GC_DSP_LLE");
 #endif
     }
-    dsp.regs[5] = CR_HALT;
+    // As Dolphin's DSP starts.
+    dsp.regs[5] = CR_INIT | CR_HALT;
     register_device(0x5000, 0x200, &dsp);
     register_device(0x6C00, 0x20, &ai);
 }

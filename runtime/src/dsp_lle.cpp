@@ -191,8 +191,7 @@ private:
     void mail_from(int side, u32 mail) {
         std::lock_guard<std::mutex> lock(mu_);
         if (verbosity > 1) log("DSP compare: %s mail %08x\n", side ? "model" : "LLE", mail);
-        // Pairing starts with the microcode's first mail. Before it, the model sends the boot
-        // ROM's greeting for the init code too, which sends 0x80544348 instead.
+        // Pairing starts with the microcode's first mail, after the boot ROM's greeting.
         if (greeted_[side] < 2) {
             if (mail == 0x8071FEED) greeted_[side] = 1;
             if (greeted_[side] == 0 || mail == 0x8071FEED) return;
