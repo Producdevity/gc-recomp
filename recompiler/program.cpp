@@ -89,7 +89,10 @@ bool build_program(const Image& image, const std::vector<FunctionSymbol>& symbol
         auto& f = program.functions[n];
         program.by_start[f.start] = n;
         if (auto h = config.hle.find(f.start); h != config.hle.end()) f.hle = h->second;
-        else if (const char* name = options.natives ? native_for(image, f.start, f.end) : nullptr) f.hle = name;
+        else if (const Native* nat = options.natives ? native_for(image, f.start, f.end) : nullptr) {
+            f.hle = nat->name;
+            if (nat->save_context) program.save_context.insert(f.start);
+        }
         if (auto w = config.wrap.find(f.start); w != config.wrap.end()) f.wrap = w->second;
         f.exact = options.exact || config.exact.count(f.start);
     }

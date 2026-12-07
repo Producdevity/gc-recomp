@@ -8,7 +8,7 @@
 #define GCBE_MAGIC 0x45424347u /* "GCBE" */
 #define GCBE_VERSION 1u
 /* Bumped whenever generated code changes; images from another translator are retranslated. */
-#define GCBE_TRANSLATOR 28u
+#define GCBE_TRANSLATOR 29u
 
 /* DISCOVERED: functions found in the DOL rather than taken from a symbol list. */
 enum { GCBE_FLAG_VIRTUAL_TIME = 1u, GCBE_FLAG_DISCOVERED = 2u };

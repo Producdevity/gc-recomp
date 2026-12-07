@@ -30,6 +30,10 @@ struct Native {
     bool support = false;
     // The address is in Super Mario Sunshine (GMSE01) instead, whose main.dol the test reads.
     bool sunshine = false;
+    // The hash ignores the low halves of addi and addis, which hold the function's own address.
+    bool own_address = false;
+    // Calls to it return twice (OSSaveContext), as the configuration's save_context.
+    bool save_context = false;
 };
 inline const std::vector<Native>& natives() {
     static const std::vector<Native> table = {
@@ -38,6 +42,8 @@ inline const std::vector<Native>& natives() {
         {"Nop", 13, 0xb51ef5ff50c2888bull},   // dcbst, sc
         {"Nop", 12, 0x3bf1d077618b7a05ull},   // dcbf
         {"Nop", 14, 0x732b427446a14e9bull},   // icbi, sync, isync
+        // RealMode (OSInit): rfi into a BAT setup routine, which returns to lr. LM's SDK lacks it.
+        {"Nop", 6, 0xd627d276e5f441cdull},
         // PSMTXConcat, with Unit01 at 0x804D7EC0 (verified {0, 1}).
         {"PSMTXConcat", 51, 0xe1920cf46b2e6ba9ull, 0x801E1C00u},
         // PSVEC functions. Normalize reads its constants through r2.
@@ -78,14 +84,21 @@ inline const std::vector<Native>& natives() {
         {"sinf", 105, 0x43a71a02e94cc073ull, 0x8033C7E4u, {{"fabsf", -0x5C0}}, false, true},
         {"cosf", 101, 0x8c9c2212b77d1f7cull, 0x8033C650u, {{"fabsf", -0x42C}}, false, true},
         {"fabsf", 2, 0x82c9549d12bf368bull, 0x8033C224u, {}, true, true},
+        // The OS context switch (os.cpp), the same in every game checked: LM, SMS, TWW, Pikmin 2,
+        // Mario Party 4, Animal Crossing, Twilight Princess, RE4 and its preview disc. Newer SDKs
+        // compare the interrupted address with ble/bge where LM's has blt/bgt.
+        {"OSSaveContext", 32, 0x3ceb7c42d7aa573full, 0, {}, false, false, false, true},
+        {"OSLoadContext", 54, 0xf64e7ffb0cdbb98eull, 0, {}, false, false, true},
+        {"OSLoadContext", 54, 0x4a074bf3b107809aull, 0, {}, false, false, true},
     };
     return table;
 }
 // FNV-1a over the big-endian bytes of length words from at.
-inline std::uint64_t code_hash(const Image& image, std::uint32_t at, std::uint32_t length) {
+inline std::uint64_t code_hash(const Image& image, std::uint32_t at, std::uint32_t length, bool own_address = false) {
     std::uint64_t h = 1469598103934665603ull;
     for (std::uint32_t k = 0; k < length; ++k) {
-        const std::uint32_t word = image.read32(at + 4 * k);
+        std::uint32_t word = image.read32(at + 4 * k);
+        if (own_address && (word >> 26 == 14 || word >> 26 == 15)) word &= 0xFFFF0000u;
         for (int shift = 24; shift >= 0; shift -= 8) {
             h ^= (word >> shift) & 0xFF;
             h *= 1099511628211ull;
@@ -94,9 +107,9 @@ inline std::uint64_t code_hash(const Image& image, std::uint32_t at, std::uint32
     return h;
 }
 inline bool native_at(const Image& image, std::uint32_t at, const Native& native) {
-    return code_hash(image, at, native.length) == native.hash;
+    return code_hash(image, at, native.length, native.own_address) == native.hash;
 }
-inline const char* native_for(const Image& image, std::uint32_t start, std::uint32_t end) {
+inline const Native* native_for(const Image& image, std::uint32_t start, std::uint32_t end) {
     const std::size_t n = (end - start) / 4;
     for (const auto& nat : natives()) {
         if (nat.support || nat.length != n || !native_at(image, start, nat)) continue;
@@ -105,7 +118,7 @@ inline const char* native_for(const Image& image, std::uint32_t start, std::uint
             for (const auto& other : natives())
                 if (!std::strcmp(other.name, name) && !native_at(image, start + static_cast<std::uint32_t>(offset), other))
                     callees = false;
-        if (callees) return nat.name;
+        if (callees) return &nat;
     }
     return nullptr;
 }
