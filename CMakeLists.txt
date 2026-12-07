@@ -16,6 +16,11 @@ if(GC_BUILD_RECOMPILER)
         recompiler/emit.cpp
         recompiler/image.cpp
         recompiler/ppc.cpp)
+    add_executable(gcdiscover
+        recompiler/discover_main.cpp
+        recompiler/discover.cpp
+        recompiler/image.cpp
+        recompiler/ppc.cpp)
 endif()
 
 add_subdirectory(runtime)

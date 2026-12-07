@@ -45,4 +45,10 @@ if(TARGET gcrecomp)
     add_executable(gc-ppc-tests ppc_run.cpp)
     target_link_libraries(gc-ppc-tests PRIVATE gc_ppc_code)
     add_test(NAME ppc_instructions COMMAND gc-ppc-tests)
+
+    # Function discovery on a generated DOL.
+    add_executable(gc-discover-test discover_run.cpp ../recompiler/discover.cpp ../recompiler/image.cpp
+        ../recompiler/ppc.cpp)
+    target_include_directories(gc-discover-test PRIVATE ../recompiler)
+    add_test(NAME discover COMMAND gc-discover-test)
 endif()
