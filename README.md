@@ -17,7 +17,7 @@ runtime/      gcrt: guest memory, CPU state, OS context bridge, devices, disc im
 frontend/     SDL2 + OpenGL ES 3.1 frontend shared by the ports
 cmake/        AArch64 cross toolchain file
 tests/        instruction tests, disc reader check
-tools/        headless runner, disc helpers (rvz2iso.py, gcdisc.py, dis.sh)
+tools/        headless runner, batch triage (triage.py), disc helpers (rvz2iso.py, gcdisc.py, dis.sh)
 ```
 
 ## Recompiler
@@ -119,6 +119,17 @@ compares those replacements with the translated functions they replace.
 optional) adds `gc-headless DISC [SECONDS]`, which runs a game without video or audio
 output. With
 `GCRT_SAMPLE=1` it samples the guest thread and names recompiled functions.
+
+`tools/triage.py` runs discs with no symbol list or configuration and reports how far each
+gets: functions translated, where it stopped (unknown address, unhandled register, GX error, or
+still running), frames reached and the DSP microcode. It translates each disc with `gcbe`
+and runs it in virtual time with `gc-headless-gcbe`, both from the host build:
+
+```sh
+python3 -I tools/triage.py --bin build/host --work /tmp/triage --seconds 120 game1.iso game2.rvz
+```
+
+The work directory gets each disc's image, log and saves, and the table as `triage.md`.
 
 Ports add this directory with `add_subdirectory`, set `GC_FRONTEND=ON` and
 `STARLET_GLES=ON`, and call `gc_recompile(target DISC game.iso SYMBOLS ... CONFIG ...)`

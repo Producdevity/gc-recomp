@@ -52,3 +52,10 @@ if(TARGET gcrecomp)
     target_include_directories(gc-discover-test PRIVATE ../recompiler)
     add_test(NAME discover COMMAND gc-discover-test)
 endif()
+
+# Batch triage: stop reasons read from headless output.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME triage COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/triage_test.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/triage.py")
+endif()
