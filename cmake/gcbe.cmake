@@ -25,8 +25,12 @@ add_library(gcbe_loader STATIC ${gcbe_root}/backend/loader.cpp)
 target_include_directories(gcbe_loader PUBLIC ${gcbe_root}/backend/include)
 target_link_libraries(gcbe_loader PUBLIC gcrt ${CMAKE_DL_LIBS})
 
+# Translation of the REL modules a game links at run time.
+add_library(gcbe_modules STATIC ${gcbe_root}/backend/modules.cpp)
+target_link_libraries(gcbe_modules PUBLIC gcbe_loader gcbe_translator)
+
 add_executable(gc-headless-gcbe ${gcbe_root}/tools/headless.cpp)
-target_link_libraries(gc-headless-gcbe PRIVATE gcbe_loader)
+target_link_libraries(gc-headless-gcbe PRIVATE gcbe_modules)
 target_compile_definitions(gc-headless-gcbe PRIVATE GCRT_TRANSLATED)
 set_target_properties(gc-headless-gcbe PROPERTIES ENABLE_EXPORTS ON)
 
@@ -45,6 +49,15 @@ if(GC_TESTS AND TARGET gc-ppc-gen)
     target_compile_definitions(gc-ppc-tests-gcbe PRIVATE GCRT_TRANSLATED GCBE_TEST_BLOB="${gcbe_ppc}/tests.gcbe")
     add_dependencies(gc-ppc-tests-gcbe gcbe_ppc_image)
     add_test(NAME ppc_instructions_gcbe COMMAND gc-ppc-tests-gcbe)
+endif()
+
+# REL modules read from guest memory, as DOL images, discovered and translated.
+if(GC_TESTS)
+    add_executable(gc-rel-modules-test ${gcbe_root}/tests/rel_modules_run.cpp)
+    target_link_libraries(gc-rel-modules-test PRIVATE gcbe_modules)
+    set_target_properties(gc-rel-modules-test PROPERTIES ENABLE_EXPORTS ON)
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/rel-modules")
+    add_test(NAME rel_modules COMMAND gc-rel-modules-test "${CMAKE_BINARY_DIR}/rel-modules")
 endif()
 
 # Runtime replacements of SDK functions against their translated guest code, which the test
@@ -73,7 +86,7 @@ if(GC_TESTS AND GC_NATIVES_DOL)
     add_dependencies(gc-natives-test gcbe_natives_image)
     add_test(NAME natives_exact COMMAND gc-natives-test)
 endif()
-foreach(t gcbe_translator gcbe gcbe_loader)
+foreach(t gcbe_translator gcbe gcbe_loader gcbe_modules)
     target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 endforeach()
 

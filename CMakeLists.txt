@@ -79,6 +79,6 @@ endif()
 include(cmake/gcbe.cmake)
 # With the backend, the frontend can translate the player's disc at first launch.
 if(GC_FRONTEND AND TARGET gcbe_loader)
-    target_link_libraries(gcrt_frontend PUBLIC gcbe_loader gcbe_translator)
+    target_link_libraries(gcrt_frontend PUBLIC gcbe_modules)
     target_compile_definitions(gcrt_frontend PUBLIC GCRT_WITH_GCBE)
 endif()

@@ -23,6 +23,7 @@
 #include "a64_translate.hpp"
 #include "gcbe/blob.h"
 #include "gcbe/loader.h"
+#include "gcbe/modules.hpp"
 #endif
 
 #include <algorithm>
@@ -617,6 +618,7 @@ bool translated_program(SDL_Window* window, const GameInfo& game, const std::str
     if (std::getenv("GCBE_PERFMAP")) gcbe_write_perf_map(loaded);
     program = {gcbe_functions(loaded), gcbe_function_count(loaded), gcbe_dol_hash(loaded)};
     sampler_add_functions(program.functions, program.count);
+    gcbe::enable_module_translation(path + ".modules");
     return true;
 }
 #endif

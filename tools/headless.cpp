@@ -11,6 +11,7 @@
 #include "gcrt/dsp.hpp"
 #ifdef GCRT_TRANSLATED
 #include "gcbe/loader.h"
+#include "gcbe/modules.hpp"
 #endif
 #include "gcrt/gx_starlet.hpp"
 #include "gcrt/input.hpp"
@@ -76,6 +77,7 @@ int main(int argc, char** argv) {
     if (std::getenv("GCBE_PERFMAP")) gcbe_write_perf_map(translated);
     options.program = {gcbe_functions(translated), gcbe_function_count(translated), gcbe_dol_hash(translated)};
     gcrt::sampler_add_functions(options.program.functions, options.program.count);
+    gcbe::enable_module_translation(std::string(blob) + ".modules");
 #else
     options.program = gcrt::linked_program();
 #endif

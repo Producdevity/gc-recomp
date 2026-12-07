@@ -12,7 +12,7 @@ testing. Both run over a model of the console's memory and hardware. Graphics go
 ```
 recompiler/   gcrecomp: DOL -> C (decoder, emitter, image and config loading);
               gcbe: DOL -> AArch64 code image (a64_backend, a64_translate)
-backend/      loader that maps gcbe images into the process
+backend/      loader that maps gcbe images into the process; translation of REL modules
 runtime/      gcrt: guest memory, CPU state, OS context bridge, devices, disc images
 frontend/     SDL2 + OpenGL ES 3.1 frontend shared by the ports
 cmake/        AArch64 cross toolchain file
@@ -59,6 +59,16 @@ whose values changed since they were loaded. Its image is checked against the DO
 SHA-1 and the translator version. The runtime receives either kind of code as a
 `gcrt::Program` (`gcrt/program.hpp`). Tests run random functions through both paths and
 compare state and memory (`tests/gcbe_fuzz_*`).
+
+REL modules (Wind Waker, Twilight Princess) are linked by the game's own OSLink, which runs
+translated like the rest of the DOL. Their load address comes from the game's heap and OSLink
+patches their code, so they are translated after linking, not at first launch: where OSLink and
+OSUnlink call the SDK's empty debugger hooks (OSNotifyLink, OSNotifyUnlink), the runtime walks
+the module list, turns each new or changed module's sections into a DOL image at their linked
+addresses, finds its functions, translates it into a cache next to the game's image and adds its
+functions to the dispatch table (`backend/modules.cpp`). A later link that patches a module's
+branches retranslates it. Translated code stays mapped, since a guest stack may still return
+into it.
 
 ## Runtime
 
