@@ -24,8 +24,11 @@ tools/        headless runner, disc helpers (rvz2iso.py, gcdisc.py, dis.sh)
 
 Input: the DOL (or the disc image it is read from), a function list (dtk
 `symbols.txt` from a decompilation project) and a per-game configuration. Bl targets
-missing from the list become extra entries. Each guest function becomes one C function
-`void f_XXXXXXXX(gc_ctx*)`:
+missing from the list become extra entries. Without a function list the functions are
+found in the DOL (`recompiler/discover.cpp`; `gcdiscover` prints or exports them): calls
+and tail calls followed from the entry point with jump tables resolved, then code that
+nothing reaches after each function end, then data words pointing into text. Each guest
+function becomes one C function `void f_XXXXXXXX(gc_ctx*)`:
 
 - Guest registers live in C locals, loaded at entry. At calls and returns the code
   writes back only what the EABI makes visible to the other side: volatile registers
@@ -112,12 +115,14 @@ cmake --build build/host && ctest --test-dir build/host
 `-DGC_NATIVES_DOL=main.dol`, with Luigi's Mansion's (GLME01) executable, adds the test that
 compares those replacements with the translated functions they replace.
 
-`-DGC_GAME_DOL=main.dol -DGC_GAME_SYMBOLS=symbols.txt -DGC_GAME_CONFIG=game.cfg` adds
-`gc-headless DISC [SECONDS]`, which runs a game without video or audio output. With
+`-DGC_GAME_DOL=main.dol -DGC_GAME_SYMBOLS=symbols.txt -DGC_GAME_CONFIG=game.cfg` (symbols
+optional) adds `gc-headless DISC [SECONDS]`, which runs a game without video or audio
+output. With
 `GCRT_SAMPLE=1` it samples the guest thread and names recompiled functions.
 
 Ports add this directory with `add_subdirectory`, set `GC_FRONTEND=ON` and
-`STARLET_GLES=ON`, and call `gc_recompile(target DISC game.iso SYMBOLS ... CONFIG ...)`.
+`STARLET_GLES=ON`, and call `gc_recompile(target DISC game.iso SYMBOLS ... CONFIG ...)`
+(SYMBOLS optional).
 Cross builds pass a host-built `gcrecomp` as `RECOMPILER`.
 
 Profile-guided optimization is opt-in. Build an instrumented frontend with
