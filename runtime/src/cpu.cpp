@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <vector>
+#include <sys/mman.h>
 
 uint32_t gc_msr = 0x00002032u;  // FP, IR, DR, RI
 uint64_t gc_steps = 0, gc_step_deadline = ~0ull;
@@ -48,8 +48,11 @@ bool dec_armed = false;
 EventId dec_event = 0;
 bool dec_fired = false;
 
-std::vector<gc_func> table;
+// One entry per word from table_base, MEM1 included; pages stay untouched until written.
+gc_func* table = nullptr;
+std::size_t table_size = 0, table_bytes = 0;
 std::uint32_t table_base = 0;
+std::function<void()> module_sync;
 } // namespace
 
 // Virtual time for deterministic runs: guest time advances by kStepNs per loop back-edge
@@ -154,19 +157,46 @@ void cpu_init(const Program& program) {
     sprs[1008] = 0x0011C464;  // HID0 as the IPL leaves it: caches and BHT enabled
     sprs[920] = 0xE0000000;   // HID2: LSQE, WPE, PSE
     set_timebase(0);
-    std::uint32_t lo = 0xFFFFFFFF, hi = 0;
+    std::uint32_t lo = 0x80000000u, hi = 0x80000000u + kRamSize;
     for (unsigned i = 0; i < program.count; ++i) {
         lo = std::min(lo, program.functions[i].start);
         hi = std::max(hi, program.functions[i].start + 4);
     }
+    if (table) munmap(table, table_bytes);
     table_base = lo;
-    table.assign(program.count ? (hi - lo) / 4 : 0, nullptr);
-    for (unsigned i = 0; i < program.count; ++i) table[(program.functions[i].start - lo) / 4] = program.functions[i].func;
+    table_size = (hi - lo) / 4;
+    table_bytes = table_size * sizeof(gc_func);
+    void* mem = mmap(nullptr, table_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (mem == MAP_FAILED) fatal("cannot map the function table");
+    table = static_cast<gc_func*>(mem);
+    register_functions(program.functions, program.count);
+}
+
+void register_functions(const gc_func_entry* functions, unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+        std::uint32_t index = (functions[i].start - table_base) / 4;
+        if ((functions[i].start & 3) || index >= table_size) fatal("function %08x outside the function table", functions[i].start);
+        table[index] = functions[i].func;
+    }
+}
+
+void unregister_functions(std::uint32_t start, std::uint32_t end) {
+    for (std::uint32_t a = start & ~3u; a < end; a += 4)
+        if (std::uint32_t index = (a - table_base) / 4; index < table_size) table[index] = nullptr;
+}
+
+void set_module_sync(std::function<void()> sync) { module_sync = std::move(sync); }
+
+static void modules_changed() {
+    if (module_sync) return module_sync();
+    static bool reported = false;
+    if (!reported) log("gcrt: the game linked a REL module; this build cannot translate it\n");
+    reported = true;
 }
 
 gc_func lookup(std::uint32_t address) {
     std::uint32_t index = (address - table_base) / 4;
-    if ((address & 3) || index >= table.size()) return nullptr;
+    if ((address & 3) || index >= table_size) return nullptr;
     return table[index];
 }
 
@@ -222,6 +252,9 @@ uint32_t gc_mftb(uint32_t tbr) {
 }
 
 void gc_sc(gc_ctx*) {}
+
+void hle_OSNotifyLink(gc_ctx*) { modules_changed(); }
+void hle_OSNotifyUnlink(gc_ctx*) { modules_changed(); }
 
 void gc_rfi(gc_ctx*, uint32_t pc) { fatal("rfi at %08x outside the replaced OS context code", pc); }
 

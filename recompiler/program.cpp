@@ -96,6 +96,15 @@ bool build_program(const Image& image, const std::vector<FunctionSymbol>& symbol
         if (auto w = config.wrap.find(f.start); w != config.wrap.end()) f.wrap = w->second;
         f.exact = options.exact || config.exact.count(f.start);
     }
+    for (const auto& f : program.functions) {
+        std::uint32_t target = 0;
+        if (!options.natives || !f.hle.empty()) continue;
+        const Native* nat = hook_for(image, f.start, f.end, target);
+        auto t = nat ? program.by_start.find(target) : program.by_start.end();
+        if (t != program.by_start.end() && program.functions[t->second].hle.empty() &&
+            program.functions[t->second].end == target + 4)
+            program.functions[t->second].hle = nat->name;
+    }
     for (auto& [a, h] : config.hle)
         if (!program.by_start.count(a)) {
             error = "hle target is not a function: " + h;

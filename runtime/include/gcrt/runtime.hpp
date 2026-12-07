@@ -79,6 +79,12 @@ constexpr std::uint32_t MSR_EE = 0x8000, MSR_FP = 0x2000;
 // Clears CPU state and installs the program's function table.
 void cpu_init(const Program&);
 gc_func lookup(std::uint32_t address);
+// Code added after cpu_init (REL modules): functions in MEM1 become call and jump targets,
+// and a range stops being one when its module is unlinked.
+void register_functions(const gc_func_entry* functions, unsigned count);
+void unregister_functions(std::uint32_t start, std::uint32_t end);
+// Called on the guest thread after the game's OSLink or OSUnlink has changed the module list.
+void set_module_sync(std::function<void()>);
 std::uint32_t& spr(std::uint32_t n);
 bool decrementer_pending();
 // Raises gc_attn and the running context's copy of it (gc_ctx::attn); any thread.

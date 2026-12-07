@@ -34,6 +34,10 @@ struct Native {
     bool own_address = false;
     // Calls to it return twice (OSSaveContext), as the configuration's save_context.
     bool save_context = false;
+    // The hash also ignores b and bl displacements.
+    bool branches = false;
+    // Not replaced: the empty function its bl at this word offset calls becomes hle_<name>.
+    std::uint32_t hook = 0;
 };
 inline const std::vector<Native>& natives() {
     static const std::vector<Native> table = {
@@ -90,15 +94,25 @@ inline const std::vector<Native>& natives() {
         {"OSSaveContext", 32, 0x3ceb7c42d7aa573full, 0, {}, false, false, false, true},
         {"OSLoadContext", 54, 0xf64e7ffb0cdbb98eull, 0, {}, false, false, true},
         {"OSLoadContext", 54, 0x4a074bf3b107809aull, 0, {}, false, false, true},
+        // REL modules: the debugger hooks that OSLink and OSUnlink call once a module's
+        // relocations are applied or undone (OSNotifyLink, OSNotifyUnlink: empty functions).
+        // The runtime translates the linked modules there. Newer SDKs (Wind Waker, Twilight
+        // Princess) link in a static Link; the 2002 SDK (Animal Crossing, Mario Party 4) inlines it.
+        {"OSNotifyLink", 184, 0xf96eaf7d16917d70ull, 0, {}, false, false, true, false, true, 174},
+        {"OSNotifyUnlink", 117, 0xde950d7dc5db0d89ull, 0, {}, false, false, true, false, true, 30},
+        {"OSNotifyLink", 148, 0xdb387159d3161281ull, 0, {}, false, false, true, false, true, 139},
+        {"OSNotifyUnlink", 37, 0x31fad102be6ca48eull, 0, {}, false, false, true, false, true, 29},
     };
     return table;
 }
 // FNV-1a over the big-endian bytes of length words from at.
-inline std::uint64_t code_hash(const Image& image, std::uint32_t at, std::uint32_t length, bool own_address = false) {
+inline std::uint64_t code_hash(const Image& image, std::uint32_t at, std::uint32_t length, bool own_address = false,
+                               bool branches = false) {
     std::uint64_t h = 1469598103934665603ull;
     for (std::uint32_t k = 0; k < length; ++k) {
         std::uint32_t word = image.read32(at + 4 * k);
         if (own_address && (word >> 26 == 14 || word >> 26 == 15)) word &= 0xFFFF0000u;
+        if (branches && word >> 26 == 18) word &= 0xFC000003u;
         for (int shift = 24; shift >= 0; shift -= 8) {
             h ^= (word >> shift) & 0xFF;
             h *= 1099511628211ull;
@@ -107,18 +121,33 @@ inline std::uint64_t code_hash(const Image& image, std::uint32_t at, std::uint32
     return h;
 }
 inline bool native_at(const Image& image, std::uint32_t at, const Native& native) {
-    return code_hash(image, at, native.length, native.own_address) == native.hash;
+    return code_hash(image, at, native.length, native.own_address, native.branches) == native.hash;
 }
 inline const Native* native_for(const Image& image, std::uint32_t start, std::uint32_t end) {
     const std::size_t n = (end - start) / 4;
     for (const auto& nat : natives()) {
-        if (nat.support || nat.length != n || !native_at(image, start, nat)) continue;
+        if (nat.support || nat.hook || nat.length != n || !native_at(image, start, nat)) continue;
         bool callees = true;
         for (const auto& [name, offset] : nat.callees)
             for (const auto& other : natives())
                 if (!std::strcmp(other.name, name) && !native_at(image, start + static_cast<std::uint32_t>(offset), other))
                     callees = false;
         if (callees) return &nat;
+    }
+    return nullptr;
+}
+// For a function matching a hook entry: the hook's name and the address of the empty
+// function (a lone blr) its bl calls.
+inline const Native* hook_for(const Image& image, std::uint32_t start, std::uint32_t end, std::uint32_t& target) {
+    const std::size_t n = (end - start) / 4;
+    for (const auto& nat : natives()) {
+        if (!nat.hook || nat.length != n || !native_at(image, start, nat)) continue;
+        const std::uint32_t at = start + 4 * nat.hook, word = image.read32(at);
+        if ((word & 0xFC000003u) != 0x48000001u) continue;
+        std::uint32_t li = word & 0x03FFFFFCu;
+        if (li & 0x02000000u) li |= 0xFC000000u;
+        target = at + li;
+        if (image.in_text(target) && image.read32(target) == 0x4E800020u) return &nat;
     }
     return nullptr;
 }
