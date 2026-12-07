@@ -39,9 +39,10 @@ if(GC_DSP_LLE)
     target_compile_definitions(gcrt PRIVATE GCRT_DSP_LLE)
 endif()
 
-# gc_recompile(<target> (DOL <dol> | DISC <iso>) SYMBOLS <symbols.txt> [CONFIG <cfg>] [FILES <n>]
+# gc_recompile(<target> (DOL <dol> | DISC <iso>) [SYMBOLS <symbols.txt>] [CONFIG <cfg>] [FILES <n>]
 #              [RECOMPILER <path>] [FLAGS <gcrecomp flags>...])
-# Recompiles a DOL at build time into a static library of C sources.
+# Recompiles a DOL at build time into a static library of C sources. Without SYMBOLS the
+# recompiler finds the functions in the DOL.
 function(gc_recompile target)
     cmake_parse_arguments(GC "" "DOL;DISC;SYMBOLS;CONFIG;FILES;RECOMPILER" "FLAGS" ${ARGN})
     if(GC_DISC)
@@ -53,7 +54,12 @@ function(gc_recompile target)
     if(NOT GC_FILES)
         set(GC_FILES 64)
     endif()
-    set(depends "${GC_DOL}" "${GC_SYMBOLS}")
+    set(depends "${GC_DOL}")
+    set(symbol_args)
+    if(GC_SYMBOLS)
+        list(APPEND symbol_args --symbols "${GC_SYMBOLS}")
+        list(APPEND depends "${GC_SYMBOLS}")
+    endif()
     if(NOT GC_RECOMPILER)
         set(GC_RECOMPILER $<TARGET_FILE:gcrecomp>)
         list(APPEND depends gcrecomp)
@@ -80,7 +86,7 @@ function(gc_recompile target)
     endif()
     add_custom_command(
         OUTPUT ${sources} "${out}/recomp_funcs.h"
-        COMMAND ${GC_RECOMPILER} ${input} --symbols "${GC_SYMBOLS}" ${config_args}
+        COMMAND ${GC_RECOMPILER} ${input} ${symbol_args} ${config_args}
                 --out "${out}" --files ${GC_FILES} ${GC_FLAGS}
         DEPENDS ${depends}
         COMMENT "Recompiling ${GC_DOL}"

@@ -21,6 +21,7 @@
 #ifdef GCRT_WITH_GCBE
 #include "../../tools/nav.hpp"
 #include "a64_translate.hpp"
+#include "gcbe/blob.h"
 #include "gcbe/loader.h"
 #endif
 
@@ -576,10 +577,10 @@ bool translated_program(SDL_Window* window, const GameInfo& game, const std::str
     std::uint8_t sha1[20];
     gcbe::sha1(dol.data(), dol.size(), sha1);
     const std::string path = cache + "/" + std::string(reinterpret_cast<const char*>(header.data()), 6) + ".gcbe";
-    if (!gcbe_cache_valid(path.c_str(), sha1, 0)) {
+    if (!gcbe_cache_valid(path.c_str(), sha1, game.symbols ? 0 : GCBE_FLAG_DISCOVERED)) {
         gcbe::Request request;
         request.dol_bytes = std::move(dol);
-        request.symbols = game.symbols;
+        if (game.symbols) request.symbols = game.symbols;
         if (game.config) request.config = game.config;
         request.out = path;
         std::atomic<std::size_t> done{0}, total{1};
@@ -695,7 +696,7 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
     // the GL context to its submission thread.
     Program program = game.program;
 #ifdef GCRT_WITH_GCBE
-    if (!program.functions && game.symbols) {
+    if (!program.functions) {
         std::string error;
         if (!translated_program(display.window, game, disc, cache, program, error)) {
             log("%s: %s\n", game.title, error.c_str());

@@ -16,6 +16,7 @@ namespace gcbe {
 
 struct Options {
     bool virtual_time = false;   // count loop back-edges as guest time (GC_VIRTUAL_TIME)
+    bool discovered = false;     // functions found in the DOL (GCBE_FLAG_DISCOVERED)
 };
 
 struct Stats {

@@ -10,7 +10,8 @@
 /* Bumped whenever generated code changes; images from another translator are retranslated. */
 #define GCBE_TRANSLATOR 28u
 
-enum { GCBE_FLAG_VIRTUAL_TIME = 1u };
+/* DISCOVERED: functions found in the DOL rather than taken from a symbol list. */
+enum { GCBE_FLAG_VIRTUAL_TIME = 1u, GCBE_FLAG_DISCOVERED = 2u };
 
 typedef struct gcbe_header {
     uint32_t magic, version, flags, translator;

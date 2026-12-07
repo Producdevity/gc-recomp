@@ -3798,7 +3798,7 @@ bool translate(const gcr::Program& program, const Options& options, std::vector<
     gcbe_header h{};
     h.magic = GCBE_MAGIC;
     h.version = GCBE_VERSION;
-    h.flags = options.virtual_time ? GCBE_FLAG_VIRTUAL_TIME : 0;
+    h.flags = (options.virtual_time ? GCBE_FLAG_VIRTUAL_TIME : 0) | (options.discovered ? GCBE_FLAG_DISCOVERED : 0);
     h.translator = GCBE_TRANSLATOR;
     h.dol_hash = gcr::fnv1a(program.image->bytes());
     sha1(program.image->bytes().data(), program.image->bytes().size(), h.dol_sha1);

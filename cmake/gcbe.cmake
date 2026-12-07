@@ -10,6 +10,7 @@ add_library(gcbe_translator STATIC
     ${gcbe_root}/recompiler/a64_backend.cpp
     ${gcbe_root}/recompiler/a64_sched.cpp
     ${gcbe_root}/recompiler/a64_translate.cpp
+    ${gcbe_root}/recompiler/discover.cpp
     ${gcbe_root}/recompiler/program.cpp
     ${gcbe_root}/recompiler/image.cpp
     ${gcbe_root}/recompiler/ppc.cpp)

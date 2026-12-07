@@ -1,6 +1,6 @@
 // gcbe: translates a GameCube DOL to an AArch64 code image for the runtime's loader.
 //
-//   gcbe (--dol main.dol | --disc game.iso) --symbols symbols.txt [--config game.cfg] --out FILE
+//   gcbe (--dol main.dol | --disc game.iso) [--symbols symbols.txt] [--config game.cfg] --out FILE
 //        [--virtual-time] [--exact] [--no-natives] [--progress]
 #include "a64_translate.hpp"
 
@@ -36,8 +36,8 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if ((r.dol.empty() && r.disc.empty()) || r.symbols.empty() || r.out.empty()) {
-        std::fprintf(stderr, "usage: gcbe (--dol DOL | --disc ISO) --symbols SYMBOLS [--config CFG] --out FILE [--virtual-time]\n");
+    if ((r.dol.empty() && r.disc.empty()) || r.out.empty()) {
+        std::fprintf(stderr, "usage: gcbe (--dol DOL | --disc ISO) [--symbols SYMBOLS] [--config CFG] --out FILE [--virtual-time]\n");
         return 2;
     }
     auto start = std::chrono::steady_clock::now();

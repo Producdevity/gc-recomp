@@ -13,6 +13,7 @@ option(GC_BUILD_RECOMPILER "Build the gcrecomp tool" ON)
 if(GC_BUILD_RECOMPILER)
     add_executable(gcrecomp
         recompiler/main.cpp
+        recompiler/discover.cpp
         recompiler/emit.cpp
         recompiler/image.cpp
         recompiler/ppc.cpp)
@@ -60,7 +61,7 @@ endif()
 
 # Development: a headless runner for one game's DOL.
 set(GC_GAME_DOL "" CACHE FILEPATH "DOL to recompile into gc-headless")
-set(GC_GAME_SYMBOLS "" CACHE FILEPATH "dtk symbols.txt for GC_GAME_DOL")
+set(GC_GAME_SYMBOLS "" CACHE FILEPATH "dtk symbols.txt for GC_GAME_DOL; empty: functions found in the DOL")
 set(GC_GAME_CONFIG "" CACHE FILEPATH "gcrecomp configuration for GC_GAME_DOL")
 if(GC_GAME_DOL)
     gc_recompile(gc_game DOL "${GC_GAME_DOL}" SYMBOLS "${GC_GAME_SYMBOLS}" CONFIG "${GC_GAME_CONFIG}")

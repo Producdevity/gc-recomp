@@ -1,5 +1,6 @@
 #include "a64_translate.hpp"
 
+#include "discover.hpp"
 #include "image.hpp"
 #include "program.hpp"
 
@@ -14,7 +15,10 @@ bool translate_files(const Request& request, Stats& stats, const Progress& progr
                                      : image.load_disc(request.disc, error)))
         return false;
     std::vector<gcr::FunctionSymbol> symbols;
-    if (!gcr::load_dtk_symbols(request.symbols, symbols, error)) return false;
+    Options options = request.options;
+    options.discovered = request.symbols.empty();
+    if (options.discovered) symbols = gcr::discovered_symbols(gcr::discover_functions(image));
+    else if (!gcr::load_dtk_symbols(request.symbols, symbols, error)) return false;
     gcr::Config config;
     if (!request.config.empty() && !gcr::load_config(request.config, config, error)) return false;
     gcr::Program program;
@@ -23,7 +27,7 @@ bool translate_files(const Request& request, Stats& stats, const Progress& progr
     po.natives = request.natives;
     if (!gcr::build_program(image, symbols, config, po, program, error)) return false;
     std::vector<std::uint8_t> blob;
-    if (!translate(program, request.options, blob, stats, progress, error)) return false;
+    if (!translate(program, options, blob, stats, progress, error)) return false;
     std::string temp = request.out + ".tmp";
     std::FILE* f = std::fopen(temp.c_str(), "wb");
     if (!f) {

@@ -1,8 +1,11 @@
 // gcrecomp: statically recompiles a GameCube DOL to C.
 //
-//   gcrecomp (--dol main.dol | --disc game.iso) --symbols symbols.txt [--config game.cfg] --out DIR
+//   gcrecomp (--dol main.dol | --disc game.iso) [--symbols symbols.txt] [--config game.cfg] --out DIR
 //            [--files N] [--check-returns] [--exact]
+//
+// Without --symbols the functions are found in the DOL (discover.hpp).
 
+#include "discover.hpp"
 #include "emit.hpp"
 #include "image.hpp"
 #include "natives.hpp"
@@ -97,14 +100,15 @@ int main(int argc, char** argv) {
         else if (a == "--exact") exact = true;
         else die("unknown argument " + a);
     }
-    if ((dol.empty() && disc.empty()) || symbols.empty() || out.empty())
-        die("usage: gcrecomp (--dol DOL | --disc ISO) --symbols SYMBOLS [--config CFG] --out DIR");
+    if ((dol.empty() && disc.empty()) || out.empty())
+        die("usage: gcrecomp (--dol DOL | --disc ISO) [--symbols SYMBOLS] [--config CFG] --out DIR");
 
     std::string error;
     Image image;
     if (!(disc.empty() ? image.load_dol(dol, error) : image.load_disc(disc, error))) die(error);
     std::vector<FunctionSymbol> syms;
-    if (!load_dtk_symbols(symbols, syms, error)) die(error);
+    if (symbols.empty()) syms = discovered_symbols(discover_functions(image));
+    else if (!load_dtk_symbols(symbols, syms, error)) die(error);
     Config config;
     if (!config_path.empty() && !load_config(config_path, config, error)) die(error);
 

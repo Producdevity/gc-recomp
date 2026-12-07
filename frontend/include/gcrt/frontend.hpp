@@ -13,6 +13,7 @@ struct GameInfo {
     Program program;        // the game's code (linked_program() in compiled builds)
     // Without program: the function list and configuration the frontend translates the
     // disc's executable with at first launch (paths relative to the working directory).
+    // Without a function list the functions are found in the executable.
     const char* symbols = nullptr;
     const char* config = nullptr;
     // Game thread, at every retrace after input is polled; guest RAM is consistent here.

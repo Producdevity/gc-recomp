@@ -1,5 +1,6 @@
 // On-device translation entry point: DOL (or disc image), function list and game
-// configuration in, translated code image (gcbe/blob.h) out.
+// configuration in, translated code image (gcbe/blob.h) out. Without a function list the
+// functions are found in the DOL.
 #pragma once
 
 #include "a64_backend.hpp"
