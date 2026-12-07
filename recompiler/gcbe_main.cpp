@@ -1,8 +1,9 @@
 // gcbe: translates a GameCube DOL to an AArch64 code image for the runtime's loader.
 //
-//   gcbe (--dol main.dol | --disc game.iso) [--symbols symbols.txt] [--config game.cfg] --out FILE
+//   gcbe (--dol main.dol | --disc game.iso/.rvz/.wia) [--symbols symbols.txt] [--config game.cfg] --out FILE
 //        [--virtual-time] [--exact] [--no-natives] [--progress]
 #include "a64_translate.hpp"
+#include "starlet/disc/image.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -12,6 +13,7 @@
 
 int main(int argc, char** argv) {
     gcbe::Request r;
+    std::string disc;
     bool show_progress = false;
     for (int n = 1; n < argc; ++n) {
         std::string a = argv[n];
@@ -23,7 +25,7 @@ int main(int argc, char** argv) {
             return argv[++n];
         };
         if (a == "--dol") r.dol = value();
-        else if (a == "--disc") r.disc = value();
+        else if (a == "--disc") disc = value();
         else if (a == "--symbols") r.symbols = value();
         else if (a == "--config") r.config = value();
         else if (a == "--out") r.out = value();
@@ -36,9 +38,18 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if ((r.dol.empty() && r.disc.empty()) || r.out.empty()) {
-        std::fprintf(stderr, "usage: gcbe (--dol DOL | --disc ISO) [--symbols SYMBOLS] [--config CFG] --out FILE [--virtual-time]\n");
+    if (r.dol.empty() == disc.empty() || r.out.empty()) {
+        std::fprintf(stderr, "usage: gcbe (--dol DOL | --disc IMAGE) [--symbols SYMBOLS] [--config CFG] --out FILE [--virtual-time]\n");
         return 2;
+    }
+    if (!disc.empty()) {
+        try {
+            auto image = starlet::disc::open_disc_image(disc);
+            r.dol_bytes = starlet::disc::GameVolume(*image).main_dol();
+        } catch (const starlet::disc::DiscError& e) {
+            std::fprintf(stderr, "gcbe: %s: %s\n", disc.c_str(), e.what());
+            return 1;
+        }
     }
     auto start = std::chrono::steady_clock::now();
     gcbe::Stats stats;

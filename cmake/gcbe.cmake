@@ -19,7 +19,7 @@ target_include_directories(gcbe_translator PUBLIC ${gcbe_root}/recompiler ${gcbe
 target_compile_features(gcbe_translator PUBLIC cxx_std_17)
 
 add_executable(gcbe ${gcbe_root}/recompiler/gcbe_main.cpp)
-target_link_libraries(gcbe PRIVATE gcbe_translator)
+target_link_libraries(gcbe PRIVATE gcbe_translator starlet_disc)
 
 add_library(gcbe_loader STATIC ${gcbe_root}/backend/loader.cpp)
 target_include_directories(gcbe_loader PUBLIC ${gcbe_root}/backend/include)
