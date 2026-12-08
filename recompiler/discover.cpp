@@ -529,6 +529,31 @@ std::vector<Discovered> Discovery::run(DiscoveryStats& stats) {
 
 } // namespace
 
+std::vector<Entry> register_save_entries(const Image& image) {
+    constexpr unsigned kR11 = 11;
+    auto size_of = [](Op op) { return op == Op::stfd || op == Op::lfd ? 8 : op == Op::stw || op == Op::lwz ? 4 : 0; };
+    std::vector<Entry> out;
+    for (const auto& s : image.sections()) {
+        if (!s.text) continue;
+        for (std::uint32_t a = s.address + 4; a + 4 <= s.address + s.size; a += 4) {
+            if (image.read32(a) != kBlr) continue;
+            Insn last{image.read32(a - 4)};
+            const Op op = decode(last);
+            const int size = size_of(op);
+            if (!size || last.rd() != 31 || last.ra() != kR11 || last.simm() != -size) continue;
+            std::uint32_t first = a - 4;
+            for (unsigned reg = 30; reg >= 14 && first - 4 >= s.address; --reg) {
+                Insn i{image.read32(first - 4)};
+                if (decode(i) != op || i.rd() != reg || i.ra() != kR11 || i.simm() != -size * static_cast<int>(32 - reg)) break;
+                first -= 4;
+            }
+            if (first == a - 4) continue;
+            for (std::uint32_t e = first; e < a; e += 4) out.push_back({e, a + 4});
+        }
+    }
+    return out;
+}
+
 std::vector<Discovered> discover_functions(const Image& image, DiscoveryStats* stats) {
     DiscoveryStats local;
     return Discovery(image).run(stats ? *stats : local);

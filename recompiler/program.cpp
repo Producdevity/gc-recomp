@@ -1,5 +1,6 @@
 #include "program.hpp"
 
+#include "discover.hpp"
 #include "natives.hpp"
 
 #include "ppc.hpp"
@@ -77,6 +78,12 @@ bool build_program(const Image& image, const std::vector<FunctionSymbol>& symbol
         by_start[s.address] = f;
     }
     for (auto a : config.skip) by_start.erase(a.first);
+    for (const auto& e : register_save_entries(image)) {
+        if (by_start.count(e.address) || config.skip.count(e.address)) continue;
+        char name[32];
+        std::snprintf(name, sizeof name, "entry_%08X", e.address);
+        by_start[e.address] = Function{e.address, e.end, name, {}, {}, false};
+    }
 
     program.image = &image;
     program.check_returns = options.check_returns;

@@ -1,6 +1,6 @@
 // Function discovery on a small DOL: calls, tail calls, a jump table, code addresses,
 // unreferenced functions, a call into the middle of a function, a data word pointing into
-// a function, and dead words after a loop.
+// a function, dead words after a loop, and the EABI register save helpers.
 #include "discover.hpp"
 #include "ppc_tests.hpp"
 
@@ -84,6 +84,10 @@ int main() {
     a.label("G_loop");
     a.op(addi(3, 3, 1)); a.op(cmpwi(0, 3, 10)); a.bc(12, 0, "G_loop"); a.op(pop); a.op(blr);
     a.b("G_loop"); a.op(blr);
+    a.label("H");   // _savegpr_29: entered at every store
+    a.op(stw(29, 11, -12)); a.op(stw(30, 11, -8)); a.op(stw(31, 11, -4)); a.op(blr);
+    a.label("L");   // the same shape off r4 is a context load, not a helper
+    a.op(d(50, 30, 4, -16)); a.op(d(50, 31, 4, -8)); a.op(blr);
     a.label("end");
     a.resolve();
     const W c = a.at("C");
@@ -110,7 +114,7 @@ int main() {
     }
     const auto found = gcr::discover_functions(image);
     const std::vector<std::pair<std::string, std::string>> expected = {
-        {"E", "A"}, {"A", "S"}, {"S", "T"}, {"T", "C"}, {"C", "F"}, {"F", "G"}, {"G", "end"}};
+        {"E", "A"}, {"A", "S"}, {"S", "T"}, {"T", "C"}, {"C", "F"}, {"F", "G"}, {"G", "H"}, {"H", "L"}, {"L", "end"}};
     bool ok = found.size() == expected.size();
     for (std::size_t n = 0; ok && n < expected.size(); ++n)
         ok = found[n].start == a.at(expected[n].first) && found[n].end == a.at(expected[n].second);
@@ -122,6 +126,17 @@ int main() {
         std::printf("\n");
         return 1;
     }
-    std::printf("discover: %zu functions\n", found.size());
+    const auto entries = gcr::register_save_entries(image);
+    const W h = a.at("H");
+    ok = entries.size() == 3;
+    for (std::size_t n = 0; ok && n < entries.size(); ++n)
+        ok = entries[n].address == h + 4 * static_cast<W>(n) && entries[n].end == a.at("L");
+    if (!ok) {
+        std::printf("FAIL register save entries: expected %08X-%08X at each store, found", h, a.at("L"));
+        for (const auto& e : entries) std::printf(" %08X-%08X", e.address, e.end);
+        std::printf("\n");
+        return 1;
+    }
+    std::printf("discover: %zu functions, %zu register save entries\n", found.size(), entries.size());
     return 0;
 }

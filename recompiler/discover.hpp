@@ -35,6 +35,14 @@ struct DiscoveryStats {
 // Function starts and extents in the DOL's text, sorted by start, without overlaps.
 std::vector<Discovered> discover_functions(const Image&, DiscoveryStats* stats = nullptr);
 
+// Entries of the EABI register save and restore helpers (_savegpr_N, _restfpr_N...): each
+// instruction of a run of stw/lwz/stfd/lfd rN..r31 off r11 ending in blr, with the run's end.
+// A REL module may call one that the DOL itself never calls.
+struct Entry {
+    std::uint32_t address = 0, end = 0;
+};
+std::vector<Entry> register_save_entries(const Image&);
+
 // As dtk symbols: fn_ADDR names, sizes from the extents.
 std::vector<FunctionSymbol> discovered_symbols(const std::vector<Discovered>&);
 
