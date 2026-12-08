@@ -2609,7 +2609,7 @@ void Compiler::guest_call(std::uint32_t pc, std::uint32_t target) {
     VSet lr;
     lr.add_i(V_LR);
     if (p_.save_context.count(target)) {
-        // Returns once now and again when the saved context is loaded (gcrt_setjmp).
+        // Returns once now and again, with r3 from gcrt_longjmp, when the saved context is loaded.
         VSet r3;
         r3.add_i(V_R + 3);
         path(kFall, P_FLUSH_ALL | P_RELOAD_ALL | P_LR_IMM, r3, lr | r3);
@@ -2633,11 +2633,8 @@ void Compiler::guest_call(std::uint32_t pc, std::uint32_t target) {
         reload(after);
         jmp(done);
         bind(resumed);
+        a_.strw(0, xc_, ctx_off_i(V_R + 3));
         reload(after);
-        if (after.has_i(V_R + 3)) {
-            a_.movz(kT1, 1);
-            reg_to_home_i(V_R + 3, kT1);
-        }
         bind(done);
         return;
     }

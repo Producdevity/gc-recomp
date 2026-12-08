@@ -94,6 +94,9 @@ inline const std::vector<Native>& natives() {
         {"OSSaveContext", 32, 0x3ceb7c42d7aa573full, 0, {}, false, false, false, true},
         {"OSLoadContext", 54, 0xf64e7ffb0cdbb98eull, 0, {}, false, false, true},
         {"OSLoadContext", 54, 0x4a074bf3b107809aull, 0, {}, false, false, true},
+        // Mario Party 4's coroutines (process.c): gcsetjmp returns twice like OSSaveContext.
+        {"gcsetjmp", 29, 0x5db3a0e46e86b404ull, 0, {}, false, false, false, true},
+        {"gclongjmp", 32, 0x43e4594820690c1eull},
         // REL modules: the debugger hooks that OSLink and OSUnlink call once a module's
         // relocations are applied or undone (OSNotifyLink, OSNotifyUnlink: empty functions).
         // The runtime translates the linked modules there. Newer SDKs (Wind Waker, Twilight

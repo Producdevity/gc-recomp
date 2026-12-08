@@ -47,8 +47,8 @@ SYM(gcrt_fiber_start):
     bl SYM(gcrt_fiber_main)
     brk #0
 
-// int gcrt_setjmp(void* buffer)   (22 words) -- returns 0 now, 1 from gcrt_longjmp
-// void gcrt_longjmp(void* buffer)
+// int gcrt_setjmp(void* buffer)   (22 words) -- returns 0 now, value from gcrt_longjmp
+// void gcrt_longjmp(void* buffer, int value)
     .p2align 4
     .globl SYM(gcrt_setjmp)
 SYM(gcrt_setjmp):
@@ -76,13 +76,14 @@ SYM(gcrt_longjmp):
     ldp x25, x26, [x0, #48]
     ldp x27, x28, [x0, #64]
     ldp x29, x30, [x0, #80]
-    ldr x1, [x0, #96]
-    mov sp, x1
     ldp d8, d9, [x0, #104]
     ldp d10, d11, [x0, #120]
     ldp d12, d13, [x0, #136]
     ldp d14, d15, [x0, #152]
-    mov w0, #1
+    // The buffer may sit below the new sp: read all of it first.
+    ldr x2, [x0, #96]
+    mov sp, x2
+    mov w0, w1
     ret
 
 #ifndef __APPLE__

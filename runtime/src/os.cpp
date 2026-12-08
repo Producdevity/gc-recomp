@@ -14,6 +14,10 @@
 //    loops). Delivery saves the interrupted state into the current OSContext as the
 //    exception vector would, binds a resume point the same way, and calls the handler
 //    registered in the OS exception table on a copy of the registers.
+//  - Mario Party 4's coroutines (gcsetjmp, gclongjmp) work the same way, keyed by the jump
+//    buffer. A buffer that no longer holds what gcsetjmp stored (a new process: lr and sp
+//    set by hand) starts a fiber at its lr instead. Such a fiber is freed once no resume
+//    point refers to it.
 #include "gcrt/gx.hpp"
 #include "gcrt/runtime.hpp"
 
@@ -45,18 +49,24 @@ struct Fiber {
     gc_ctx regs{};
     std::uint32_t entry = 0, exit_lr = 0, home = 0, id = 0;
     gc_jmp pending{};
+    int pending_value = 1;
     bool has_pending = false;
+    bool jmp = false;   // started by gclongjmp
 };
 
 struct Resume {
     Fiber* fiber = nullptr;
     std::uint32_t token = 0;
     gc_jmp jb{};
+    gc_ctx* regs = nullptr;              // the call site's registers
+    bool armed = false;                  // set at the call site, taken by gcsetjmp
+    std::uint32_t jmp_lr = 0, jmp_sp = 0;   // what gcsetjmp stored in the buffer
 };
 
 Fiber boot;
 Fiber* current = &boot;
-std::unordered_map<std::uint32_t, Resume> resumes;    // by OSContext address
+Fiber* left = nullptr;   // the fiber that last switched away
+std::unordered_map<std::uint32_t, Resume> resumes;    // by OSContext or jump buffer address
 std::unordered_map<std::uint32_t, Fiber*> homes;      // fiber started for an OSContext
 std::uint32_t next_token = 0;
 std::uint32_t next_fiber_id = 1;
@@ -117,11 +127,36 @@ void release(Fiber* f) {
     --fibers;
 }
 
-Fiber* create(std::uint32_t ctx) {
-    if (auto old = homes.find(ctx); old != homes.end()) {
-        release(old->second);
-        homes.erase(old);
-    }
+bool referenced(const Fiber* f) {
+    for (const auto& [key, r] : resumes)
+        if (r.fiber == f) return true;
+    return false;
+}
+
+// A gclongjmp fiber that no resume point refers to can never run again.
+void reap(Fiber* f) {
+    if (f && f->jmp && f != current && !referenced(f)) release(f);
+}
+
+// On arriving on a fiber: frees the one that switched here if it can never run again.
+void arrived() {
+    Fiber* f = left;
+    left = nullptr;
+    reap(f);
+}
+
+// A new resume point at key on the current fiber, replacing the previous one.
+Resume& bind(std::uint32_t key) {
+    Resume& r = resumes[key];
+    Fiber* old = r.fiber;
+    r = Resume{};
+    r.fiber = current;
+    r.token = make_token();
+    if (old != current) reap(old);
+    return r;
+}
+
+Fiber* new_fiber() {
     auto* f = new Fiber;
     void* stack = mmap(nullptr, kFiberStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (stack == MAP_FAILED) fatal("cannot allocate a fiber stack");
@@ -132,14 +167,23 @@ Fiber* create(std::uint32_t ctx) {
     frame[0] = reinterpret_cast<std::uint64_t>(f);                       // x19
     frame[11] = reinterpret_cast<std::uint64_t>(&gcrt_fiber_start);      // x30
     f->sp = frame;
+    f->id = next_fiber_id++;
+    ++fibers;
+    return f;
+}
+
+Fiber* create(std::uint32_t ctx) {
+    if (auto old = homes.find(ctx); old != homes.end()) {
+        release(old->second);
+        homes.erase(old);
+    }
+    Fiber* f = new_fiber();
     load_registers(&f->regs, ctx);
     f->regs.mem = gc_mem;
     f->entry = read32(ctx + kCtxSrr0);
     f->exit_lr = f->regs.lr;
     f->home = ctx;
-    f->id = next_fiber_id++;
     homes[ctx] = f;
-    ++fibers;
     if (verbosity > 1) log("gcrt: thread context %08x starts at %08x (fiber %u)\n", ctx, f->entry, f->id);
     return f;
 }
@@ -149,13 +193,25 @@ Fiber* create(std::uint32_t ctx) {
 void switch_to(Fiber* next) {
     Fiber* self = current;
     current = next;
+    left = self;
     set_attention_context(&next->regs);
     gcrt_fiber_switch(&self->sp, next->sp);
+    arrived();
     if (self->has_pending) {
         gc_jmp jb = self->pending;
         self->has_pending = false;
-        gcrt_longjmp(&jb);
+        gcrt_longjmp(&jb, self->pending_value);
     }
+}
+
+// Resumes r with value as setjmp's result, on this fiber or by switching to its own.
+[[noreturn]] void resume(Resume r, int value) {
+    if (r.fiber == current) gcrt_longjmp(&r.jb, value);
+    r.fiber->pending = r.jb;
+    r.fiber->pending_value = value;
+    r.fiber->has_pending = true;
+    switch_to(r.fiber);
+    fatal("resume returned");
 }
 
 void load_context(std::uint32_t ctx) {
@@ -167,11 +223,7 @@ void load_context(std::uint32_t ctx) {
         Resume r = it->second;
         resumes.erase(it);
         gc_msr = srr1;
-        if (r.fiber == current) gcrt_longjmp(&r.jb);
-        r.fiber->pending = r.jb;
-        r.fiber->has_pending = true;
-        switch_to(r.fiber);
-        fatal("context load returned");
+        resume(r, 1);
     }
     if (srr0 < 0x80000000u) fatal("OSLoadContext(%08x): stale resume token %08x", ctx, srr0);
     Fiber* f = create(ctx);
@@ -186,9 +238,7 @@ __attribute__((noinline)) void deliver(gc_ctx* c, std::uint32_t exception) {
     std::uint32_t handler = read32(0x80003000u + exception * 4);
     if (!handler) fatal("exception %u with no handler", exception);
     save_registers(c, ctx);
-    Resume& r = resumes[ctx];
-    r.fiber = current;
-    r.token = make_token();
+    Resume& r = bind(ctx);
     write32(ctx + kCtxSrr0, r.token);
     write32(ctx + kCtxSrr1, gc_msr);
     write16(ctx + kCtxState, read16(ctx + kCtxState) | kStateExc);
@@ -217,6 +267,52 @@ bool deliver_pending(gc_ctx* c) {
         any = true;
     }
     return any;
+}
+
+// Mario Party 4's jump buffer: lr, cr, r1, r2, pad, r13..r31, then f14..f31 and fpscr
+// (as mffs leaves it) as doubles.
+constexpr std::uint32_t kJmpLr = 0, kJmpCr = 4, kJmpSp = 8, kJmpToc = 12, kJmpGpr = 20, kJmpFpr = 96, kJmpFpscr = 240;
+
+bool stale(std::uint32_t buffer, const Resume& r) {
+    return r.jmp_lr && (read32(buffer + kJmpLr) != r.jmp_lr || read32(buffer + kJmpSp) != r.jmp_sp);
+}
+
+// Drops the gcsetjmp resume points whose buffers were overwritten, as by a freed process,
+// and the fibers left without any.
+void collect() {
+    std::vector<Fiber*> loose;
+    for (auto it = resumes.begin(); it != resumes.end();) {
+        if (!stale(it->first, it->second)) {
+            ++it;
+            continue;
+        }
+        loose.push_back(it->second.fiber);
+        it = resumes.erase(it);
+    }
+    std::sort(loose.begin(), loose.end());
+    loose.erase(std::unique(loose.begin(), loose.end()), loose.end());
+    for (Fiber* f : loose) reap(f);
+}
+
+// The registers as gclongjmp(buffer = r3, status = r4) leaves them.
+void load_jump(gc_ctx* c) {
+    const std::uint32_t buffer = c->r[3], lr = read32(buffer + kJmpLr), cr = read32(buffer + kJmpCr);
+    c->lr = c->r[5] = lr;
+    c->r[6] = cr;
+    unpack_cr(c, cr);
+    c->r[1] = read32(buffer + kJmpSp);
+    c->r[2] = read32(buffer + kJmpToc);
+    for (unsigned n = 13; n < 32; ++n) c->r[n] = read32(buffer + kJmpGpr + (n - 13) * 4);
+    for (unsigned n = 14; n < 32; ++n) c->f[n] = gc_u2d(gc_ld64(gc_mem, buffer + kJmpFpr + (n - 14) * 8));
+    const std::uint64_t fpscr = gc_ld64(gc_mem, buffer + kJmpFpscr);
+    c->f[0] = gc_u2d(fpscr);
+    gc_mtfsf(c, 0xFF, static_cast<std::uint32_t>(fpscr));
+    const auto status = static_cast<std::int32_t>(c->r[4]);
+    c->cr[0] = status < 0;
+    c->cr[1] = status > 0;
+    c->cr[2] = status == 0;
+    c->cr[3] = c->so;
+    c->r[3] = status ? c->r[4] : 1;
 }
 
 } // namespace
@@ -284,8 +380,17 @@ using namespace gcrt;
 extern "C" {
 
 void gcrt_fiber_main(void* p) {
+    arrived();
     auto* f = static_cast<Fiber*>(p);
     gc_ctx* c = &f->regs;
+    if (f->jmp) {
+        // gclongjmp branches to the buffer's lr with lr pointing there too: a function
+        // started this way starts over whenever it returns.
+        for (;;) {
+            c->lr = f->entry;
+            gc_call(c, f->entry);
+        }
+    }
     std::uint32_t exit_lr = f->exit_lr;
     c->lr = exit_lr;
     gc_call(c, f->entry);
@@ -294,11 +399,10 @@ void gcrt_fiber_main(void* p) {
     fatal("guest thread %u returned past %08x", f->id, exit_lr);
 }
 
-
-gc_jmp* gc_resume_slot(gc_ctx*, uint32_t ctx) {
-    Resume& r = resumes[ctx];
-    r.fiber = current;
-    r.token = make_token();
+gc_jmp* gc_resume_slot(gc_ctx* c, uint32_t key) {
+    Resume& r = bind(key);
+    r.regs = c;
+    r.armed = true;
     return &r.jb;
 }
 
@@ -314,6 +418,57 @@ void hle_OSSaveContext(gc_ctx* c) {
 }
 
 void hle_OSLoadContext(gc_ctx* c) { load_context(c->r[3]); }
+
+void hle_gcsetjmp(gc_ctx* c) {
+    const std::uint32_t buffer = c->r[3];
+    auto it = resumes.find(buffer);
+    if (it == resumes.end() || it->second.fiber != current || !it->second.armed)
+        fatal("gcsetjmp(%08x) without a resume point", buffer);
+    Resume& r = it->second;
+    r.armed = false;
+    r.jmp_lr = c->lr;
+    r.jmp_sp = c->r[1];
+    const std::uint32_t cr = pack_cr(c);
+    const std::uint64_t fpscr = 0xFFF8000000000000ull | c->fpscr;
+    write32(buffer + kJmpLr, c->lr);
+    write32(buffer + kJmpCr, cr);
+    write32(buffer + kJmpSp, c->r[1]);
+    write32(buffer + kJmpToc, c->r[2]);
+    for (unsigned n = 13; n < 32; ++n) write32(buffer + kJmpGpr + (n - 13) * 4, c->r[n]);
+    for (unsigned n = 14; n < 32; ++n) gc_st64(gc_mem, buffer + kJmpFpr + (n - 14) * 8, gc_d2u(c->f[n]));
+    gc_st64(gc_mem, buffer + kJmpFpscr, fpscr);
+    c->r[5] = c->lr;
+    c->r[6] = cr;
+    c->f[0] = gc_u2d(fpscr);
+    c->r[3] = 0;
+}
+
+void hle_gclongjmp(gc_ctx* c) {
+    gc_ctx regs = *c;
+    load_jump(&regs);
+    const std::uint32_t buffer = c->r[3];
+    if (auto it = resumes.find(buffer); it != resumes.end() && !stale(buffer, it->second) && it->second.jmp_lr) {
+        gc_ctx* to = it->second.regs;
+        uint8_t* mem = to->mem;
+        const std::uint32_t attn = to->attn;
+        *to = regs;
+        to->mem = mem;
+        to->attn = attn;
+        resume(it->second, static_cast<int>(regs.r[3]));
+    } else if (it != resumes.end()) {
+        Fiber* f = it->second.fiber;
+        resumes.erase(it);
+        reap(f);
+    }
+    collect();
+    Fiber* f = new_fiber();
+    f->regs = regs;
+    f->entry = regs.lr;
+    f->jmp = true;
+    if (verbosity > 1) log("gcrt: gclongjmp(%08x) starts %08x (fiber %u)\n", buffer, f->entry, f->id);
+    switch_to(f);
+    fatal("gclongjmp returned");
+}
 
 // For code that only reconfigures the MMU or caches (RealMode with Config24MB/Config48MB
 // BAT setup): guest addresses are not translated, so there is nothing to do.

@@ -79,10 +79,11 @@ void hle_FindEntryByKey(gc_ctx*);
 void hle_OSNotifyLink(gc_ctx*);
 void hle_OSNotifyUnlink(gc_ctx*);
 void gc_bad_return(uint32_t pc, uint32_t lr, uint32_t expected);
-/* Resume points for OSSaveContext call sites: gc_setjmp returns 0, then 1 when resumed. */
+/* Resume points for OSSaveContext and gcsetjmp call sites: gcrt_setjmp returns 0, then the
+   nonzero value given to gcrt_longjmp, which the call site takes as r3. */
 typedef struct gc_jmp { uint64_t words[22]; } gc_jmp;
 int gcrt_setjmp(gc_jmp*) __attribute__((returns_twice));
-void gcrt_longjmp(gc_jmp*) __attribute__((noreturn));
+void gcrt_longjmp(gc_jmp*, int value) __attribute__((noreturn));
 gc_jmp* gc_resume_slot(gc_ctx*, uint32_t context);
 void gc_mtfsf(gc_ctx*, uint32_t fm, uint32_t value);
 

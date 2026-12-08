@@ -222,9 +222,10 @@ void Emitter::emit_call(std::uint32_t pc, std::uint32_t target) {
     used.lr = written.lr = true;
     line(fmt("lr = 0x%08Xu;", pc + 4));
     if (p_.save_context.count(target)) {
-        // Returns once now and again when the saved context is loaded.
+        // Returns once now and again, with r3 from gcrt_longjmp, when the saved context is loaded.
         flush(true);
-        line(fmt("if (gcrt_setjmp(gc_resume_slot(c, %s))) { %s %s = 1u; } else { f_%08X(c); %s }",
+        line(fmt("{ int resumed = gcrt_setjmp(gc_resume_slot(c, %s)); if (resumed) { %s %s = (uint32_t)resumed; } "
+                 "else { f_%08X(c); %s } }",
                  g(3).c_str(), reload_code(true).c_str(), wg(3).c_str(), target, reload_code(true).c_str()));
         return;
     }
