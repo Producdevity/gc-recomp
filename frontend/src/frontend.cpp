@@ -24,6 +24,7 @@
 #include "gcbe/blob.h"
 #include "gcbe/loader.h"
 #include "gcbe/modules.hpp"
+#include "module_entries.hpp"
 #endif
 
 #include <algorithm>
@@ -566,21 +567,24 @@ bool translated_program(SDL_Window* window, const GameInfo& game, const std::str
                         const std::string& cache, Program& program, std::string& error) {
     std::array<std::uint8_t, 0x440> header;
     std::vector<std::uint8_t> dol;
+    std::vector<gcr::ModuleEntry> module_entries;
     try {
         auto image = starlet::disc::open_disc_image(disc_path);
         starlet::disc::GameVolume volume(*image);
         header = volume.boot();
         dol = volume.main_dol();
+        if (!game.symbols) module_entries = gcr::module_entries(volume);
     } catch (const starlet::disc::DiscError& e) {
         error = e.what();
         return false;
     }
     std::uint8_t sha1[20];
-    gcbe::sha1(dol.data(), dol.size(), sha1);
+    gcbe::source_sha1(dol, module_entries, sha1);
     const std::string path = cache + "/" + std::string(reinterpret_cast<const char*>(header.data()), 6) + ".gcbe";
     if (!gcbe_cache_valid(path.c_str(), sha1, game.symbols ? 0 : GCBE_FLAG_DISCOVERED)) {
         gcbe::Request request;
         request.dol_bytes = std::move(dol);
+        request.module_entries = std::move(module_entries);
         if (game.symbols) request.symbols = game.symbols;
         if (game.config) request.config = game.config;
         request.out = path;

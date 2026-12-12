@@ -18,7 +18,7 @@ target_include_directories(gcbe_translator PUBLIC ${gcbe_root}/recompiler ${gcbe
     ${gcbe_root}/runtime/include "${GC_STARLET_DIR}/include")
 target_compile_features(gcbe_translator PUBLIC cxx_std_17)
 
-add_executable(gcbe ${gcbe_root}/recompiler/gcbe_main.cpp)
+add_executable(gcbe ${gcbe_root}/recompiler/gcbe_main.cpp ${gcbe_root}/recompiler/module_entries.cpp)
 target_link_libraries(gcbe PRIVATE gcbe_translator starlet_disc)
 
 add_library(gcbe_loader STATIC ${gcbe_root}/backend/loader.cpp)

@@ -79,6 +79,12 @@ class Discovery {
 public:
     explicit Discovery(const Image& image);
     std::vector<Discovered> run(DiscoveryStats& stats);
+    void add_module_entries(const std::vector<ModuleEntry>& entries) {
+        for (const auto& e : entries) {
+            if (e.call) module_calls_.push_back(e.address);
+            else if (!(e.address & 3) && image_.in_text(e.address)) pointers_.push_back({0, e.address});   // held in a module, no data word
+        }
+    }
 
 private:
     struct Extent {
@@ -121,6 +127,7 @@ private:
     std::map<std::uint32_t, Found> starts_;
     std::set<std::uint32_t> rejected_, labels_;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> pointers_;   // data word, text address it holds
+    std::vector<std::uint32_t> module_calls_;
 
     // Per round.
     std::set<std::uint32_t> table_words_;
@@ -437,6 +444,7 @@ std::vector<Discovered> Discovery::run(DiscoveryStats& stats) {
     add(image_.entry(), Found::entry);
     for (const auto& s : image_.sections())
         if (s.text && s.size) add(s.address, Found::entry);
+    for (std::uint32_t a : module_calls_) add(a, Found::call);
 
     // Pointers wait for the jump tables: a table entry taken for a start splits its function.
     bool with_pointers = false;
@@ -554,9 +562,12 @@ std::vector<Entry> register_save_entries(const Image& image) {
     return out;
 }
 
-std::vector<Discovered> discover_functions(const Image& image, DiscoveryStats* stats) {
+std::vector<Discovered> discover_functions(const Image& image, DiscoveryStats* stats,
+                                           const std::vector<ModuleEntry>& module_entries) {
     DiscoveryStats local;
-    return Discovery(image).run(stats ? *stats : local);
+    Discovery discovery(image);
+    discovery.add_module_entries(module_entries);
+    return discovery.run(stats ? *stats : local);
 }
 
 } // namespace gcr

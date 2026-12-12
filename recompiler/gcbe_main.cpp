@@ -3,6 +3,7 @@
 //   gcbe (--dol main.dol | --disc game.iso/.rvz/.wia) [--symbols symbols.txt] [--config game.cfg] --out FILE
 //        [--virtual-time] [--exact] [--no-natives] [--progress]
 #include "a64_translate.hpp"
+#include "module_entries.hpp"
 #include "starlet/disc/image.hpp"
 
 #include <chrono>
@@ -45,7 +46,9 @@ int main(int argc, char** argv) {
     if (!disc.empty()) {
         try {
             auto image = starlet::disc::open_disc_image(disc);
-            r.dol_bytes = starlet::disc::GameVolume(*image).main_dol();
+            starlet::disc::GameVolume volume(*image);
+            r.dol_bytes = volume.main_dol();
+            if (r.symbols.empty()) r.module_entries = gcr::module_entries(volume);
         } catch (const starlet::disc::DiscError& e) {
             std::fprintf(stderr, "gcbe: %s: %s\n", disc.c_str(), e.what());
             return 1;

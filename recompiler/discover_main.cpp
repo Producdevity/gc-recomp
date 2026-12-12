@@ -6,6 +6,7 @@
 // list and prints every start missing from either side.
 #include "discover.hpp"
 #include "image.hpp"
+#include "module_entries.hpp"
 #include "starlet/disc/image.hpp"
 
 #include <chrono>
@@ -43,19 +44,22 @@ int main(int argc, char** argv) {
 
     std::string error;
     Image image;
+    std::vector<ModuleEntry> modules;
     if (disc.empty()) {
         if (!image.load_dol(dol, error)) die(error);
     } else {
         try {
             auto volume_image = starlet::disc::open_disc_image(disc);
-            if (!image.load_dol_bytes(starlet::disc::GameVolume(*volume_image).main_dol(), error)) die(error);
+            starlet::disc::GameVolume volume(*volume_image);
+            if (!image.load_dol_bytes(volume.main_dol(), error)) die(error);
+            modules = module_entries(volume);
         } catch (const starlet::disc::DiscError& e) {
             die(disc + ": " + e.what());
         }
     }
     auto t0 = std::chrono::steady_clock::now();
     DiscoveryStats stats;
-    auto found = discover_functions(image, &stats);
+    auto found = discover_functions(image, &stats, modules);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
     std::map<Found, unsigned> by_source;

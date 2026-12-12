@@ -48,8 +48,9 @@ if(TARGET gcrecomp)
 
     # Function discovery on a generated DOL.
     add_executable(gc-discover-test discover_run.cpp ../recompiler/discover.cpp ../recompiler/image.cpp
-        ../recompiler/ppc.cpp)
+        ../recompiler/module_entries.cpp ../recompiler/ppc.cpp)
     target_include_directories(gc-discover-test PRIVATE ../recompiler)
+    target_link_libraries(gc-discover-test PRIVATE starlet_disc)
     add_test(NAME discover COMMAND gc-discover-test)
 endif()
 

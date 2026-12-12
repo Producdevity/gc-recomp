@@ -20,6 +20,7 @@ if(GC_BUILD_RECOMPILER)
     add_executable(gcdiscover
         recompiler/discover_main.cpp
         recompiler/discover.cpp
+        recompiler/module_entries.cpp
         recompiler/image.cpp
         recompiler/ppc.cpp)
     target_link_libraries(gcdiscover PRIVATE starlet_disc)
@@ -32,7 +33,7 @@ option(GC_FRONTEND "Build the SDL2/GLES frontend" OFF)
 if(GC_FRONTEND)
     find_path(SDL2_INCLUDE_DIR SDL.h PATH_SUFFIXES SDL2 REQUIRED)
     find_library(SDL2_LIBRARY NAMES SDL2 SDL2-2.0 REQUIRED)
-    add_library(gcrt_frontend STATIC frontend/src/frontend.cpp)
+    add_library(gcrt_frontend STATIC frontend/src/frontend.cpp recompiler/module_entries.cpp)
     target_include_directories(gcrt_frontend PUBLIC frontend/include PRIVATE "${SDL2_INCLUDE_DIR}")
     target_link_libraries(gcrt_frontend PUBLIC gcrt starlet_gx_gles starlet::host "${SDL2_LIBRARY}")
     if(GC_PROFILE_GENERATE)

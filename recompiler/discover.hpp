@@ -32,8 +32,16 @@ struct DiscoveryStats {
     unsigned demoted = 0;            // pointer or gap starts later found to be jump table cases
 };
 
+// An address in the DOL's text that REL modules reach: a branch target (call) or an address
+// they take (a pointer). The DOL alone cannot show a function that only modules call.
+struct ModuleEntry {
+    std::uint32_t address = 0;
+    bool call = false;
+};
+
 // Function starts and extents in the DOL's text, sorted by start, without overlaps.
-std::vector<Discovered> discover_functions(const Image&, DiscoveryStats* stats = nullptr);
+std::vector<Discovered> discover_functions(const Image&, DiscoveryStats* stats = nullptr,
+                                           const std::vector<ModuleEntry>& module_entries = {});
 
 // Entries of the EABI register save and restore helpers (_savegpr_N, _restfpr_N...): each
 // instruction of a run of stw/lwz/stfd/lfd rN..r31 off r11 ending in blr, with the run's end.

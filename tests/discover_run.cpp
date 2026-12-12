@@ -1,7 +1,10 @@
 // Function discovery on a small DOL: calls, tail calls, a jump table, code addresses,
 // unreferenced functions, a call into the middle of a function, a data word pointing into
-// a function, dead words after a loop, and the EABI register save helpers.
+// a function, dead words after a loop, the EABI register save helpers, and a function only a
+// REL module calls, which the code before it jumps past into its shared tail. Also the
+// readers of REL modules and their LZ compression.
 #include "discover.hpp"
+#include "module_entries.hpp"
 #include "ppc_tests.hpp"
 
 #include <cstdio>
@@ -40,6 +43,89 @@ struct Asm {
 
 void put32(std::vector<std::uint8_t>& v, std::size_t at, W x) {
     v[at] = x >> 24; v[at + 1] = x >> 16; v[at + 2] = x >> 8; v[at + 3] = x;
+}
+
+bool check_found(const Asm& a, const std::vector<gcr::Discovered>& found,
+                 const std::vector<std::pair<std::string, std::string>>& expected, const char* what) {
+    bool ok = found.size() == expected.size();
+    for (std::size_t n = 0; ok && n < expected.size(); ++n)
+        ok = found[n].start == a.at(expected[n].first) && found[n].end == a.at(expected[n].second);
+    if (ok) return true;
+    std::printf("FAIL %s: expected", what);
+    for (const auto& [s, e] : expected) std::printf(" %08X-%08X", a.at(s), a.at(e));
+    std::printf("\n             found   ");
+    for (const auto& f : found) std::printf(" %08X-%08X(%s)", f.start, f.end, gcr::found_name(f.found));
+    std::printf("\n");
+    return false;
+}
+
+bool check_lz() {
+    const std::vector<std::uint8_t> lz11 = {0x11, 9, 0, 0, 0x10, 'A', 'B', 'C', 0x50, 0x02};
+    const std::vector<std::uint8_t> lz10 = {0x10, 9, 0, 0, 0x10, 'A', 'B', 'C', 0x30, 0x02};
+    const std::vector<std::uint8_t> lz11_long = {0x11, 0x21, 0, 0, 0x40, 'A', 0x00, 0xF0, 0x00};
+    const std::vector<std::uint8_t> bad = {0x11, 9, 0, 0, 0x10, 'A', 'B', 'C', 0x50, 0x09};
+    std::vector<std::uint8_t> out;
+    if (!gcr::lz_decompress(lz11.data(), lz11.size(), out) || std::string(out.begin(), out.end()) != "ABCABCABC") {
+        std::printf("FAIL lz11 short reference\n");
+        return false;
+    }
+    if (!gcr::lz_decompress(lz10.data(), lz10.size(), out) || std::string(out.begin(), out.end()) != "ABCABCABC") {
+        std::printf("FAIL lz10\n");
+        return false;
+    }
+    if (!gcr::lz_decompress(lz11_long.data(), lz11_long.size(), out) || out != std::vector<std::uint8_t>(0x21, 'A')) {
+        std::printf("FAIL lz11 long reference\n");
+        return false;
+    }
+    if (gcr::lz_decompress(bad.data(), bad.size(), out)) {
+        std::printf("FAIL lz11 reference before the start\n");
+        return false;
+    }
+    return true;
+}
+
+bool check_rel() {
+    std::vector<std::uint8_t> rel(0xB0, 0);
+    put32(rel, 0x00, 2);       // id
+    put32(rel, 0x0C, 1);       // sections
+    put32(rel, 0x1C, 3);       // version
+    put32(rel, 0x28, 0x40);    // imports
+    put32(rel, 0x2C, 16);
+    put32(rel, 0x40, 2);       // against itself: not the DOL
+    put32(rel, 0x44, 0x50);
+    put32(rel, 0x48, 0);       // against the DOL
+    put32(rel, 0x4C, 0x60);
+    auto reloc = [&](std::size_t at, std::uint8_t type, W addend) {
+        rel[at + 2] = type;
+        put32(rel, at + 4, addend);
+    };
+    reloc(0x50, 10, 0x80009000);
+    reloc(0x58, 203, 0);
+    reloc(0x60, 202, 0);            // section start
+    reloc(0x68, 10, 0x80001000);    // bl
+    reloc(0x70, 1, 0x80002000);     // address word
+    reloc(0x78, 6, 0x80003000);     // lis @ha
+    reloc(0x80, 11, 0x80004000);    // conditional branch: not between modules
+    reloc(0x88, 203, 0);
+    reloc(0x90, 10, 0x80005000);    // after the end
+    std::vector<gcr::ModuleEntry> out;
+    const bool read = gcr::rel_module_entries(rel.data(), rel.size(), out);
+    const std::vector<std::pair<W, bool>> expected = {{0x80001000, true}, {0x80002000, false}, {0x80003000, false}};
+    bool ok = read && out.size() == expected.size();
+    for (std::size_t n = 0; ok && n < out.size(); ++n)
+        ok = out[n].address == expected[n].first && out[n].call == expected[n].second;
+    if (!ok) {
+        std::printf("FAIL rel relocations against the DOL:");
+        for (const auto& e : out) std::printf(" %08X%s", e.address, e.call ? "(call)" : "");
+        std::printf("\n");
+        return false;
+    }
+    put32(rel, 0x1C, 0);
+    if (gcr::rel_module_entries(rel.data(), rel.size(), out)) {
+        std::printf("FAIL rel version 0 accepted\n");
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -88,6 +174,14 @@ int main() {
     a.op(stw(29, 11, -12)); a.op(stw(30, 11, -8)); a.op(stw(31, 11, -4)); a.op(blr);
     a.label("L");   // the same shape off r4 is a context load, not a helper
     a.op(d(50, 30, 4, -16)); a.op(d(50, 31, 4, -8)); a.op(blr);
+    a.label("M");   // ends by jumping into N's tail, past N, which only a module calls
+    a.op(cmpwi(0, 3, 0)); a.bc(12, 2, "M_out"); a.b("N_tail");
+    a.label("M_out");
+    a.op(blr);
+    a.label("N");
+    a.op(cmpwi(0, 3, 0)); a.bc(12, 2, "N_tail"); a.op(li(4, 0)); a.op(blr);
+    a.label("N_tail");
+    a.op(stw(4, 3, 0)); a.op(blr);
     a.label("end");
     a.resolve();
     const W c = a.at("C");
@@ -113,22 +207,18 @@ int main() {
         return 1;
     }
     const auto found = gcr::discover_functions(image);
-    const std::vector<std::pair<std::string, std::string>> expected = {
-        {"E", "A"}, {"A", "S"}, {"S", "T"}, {"T", "C"}, {"C", "F"}, {"F", "G"}, {"G", "H"}, {"H", "L"}, {"L", "end"}};
-    bool ok = found.size() == expected.size();
-    for (std::size_t n = 0; ok && n < expected.size(); ++n)
-        ok = found[n].start == a.at(expected[n].first) && found[n].end == a.at(expected[n].second);
-    if (!ok) {
-        std::printf("FAIL discover: expected");
-        for (const auto& [s, e] : expected) std::printf(" %08X-%08X", a.at(s), a.at(e));
-        std::printf("\n             found   ");
-        for (const auto& f : found) std::printf(" %08X-%08X(%s)", f.start, f.end, gcr::found_name(f.found));
-        std::printf("\n");
+    if (!check_found(a, found, {{"E", "A"}, {"A", "S"}, {"S", "T"}, {"T", "C"}, {"C", "F"}, {"F", "G"}, {"G", "H"},
+                                {"H", "L"}, {"L", "M"}, {"M", "end"}}, "discover"))
         return 1;
-    }
+    const auto with_modules = gcr::discover_functions(image, nullptr, {{a.at("N"), true}});
+    if (!check_found(a, with_modules, {{"E", "A"}, {"A", "S"}, {"S", "T"}, {"T", "C"}, {"C", "F"}, {"F", "G"},
+                                       {"G", "H"}, {"H", "L"}, {"L", "M"}, {"M", "N"}, {"N", "N_tail"},
+                                       {"N_tail", "end"}}, "discover with a module call"))
+        return 1;
+    if (!check_lz() || !check_rel()) return 1;
     const auto entries = gcr::register_save_entries(image);
     const W h = a.at("H");
-    ok = entries.size() == 3;
+    bool ok = entries.size() == 3;
     for (std::size_t n = 0; ok && n < entries.size(); ++n)
         ok = entries[n].address == h + 4 * static_cast<W>(n) && entries[n].end == a.at("L");
     if (!ok) {
