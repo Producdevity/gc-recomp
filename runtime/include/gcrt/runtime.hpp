@@ -63,8 +63,6 @@ void log(const char* format, ...);
 extern int verbosity;
 
 // ---- Time and events (host monotonic clock) ------------------------------------------
-// Time base: bus clock / 4, 40.5 MHz on GameCube and 60.75 MHz on Wii.
-std::uint64_t timebase_hz();
 std::uint64_t now_ns();
 // Deterministic mode (GCRT_VIRTUAL_TIME): see cpu.cpp.
 extern bool virtual_time;

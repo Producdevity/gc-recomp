@@ -90,7 +90,6 @@ std::uint64_t ticks_to_ns(std::uint64_t t) {
     if (wii()) return t / 243 * 4000 + t % 243 * 4000 / 243;
     return t / 81 * 2000 + t % 81 * 2000 / 81;
 }
-std::uint64_t timebase_hz() { return wii() ? 60750000 : 40500000; }
 std::uint64_t timebase() { return ns_to_ticks(now_ns()) + tb_offset; }
 void set_timebase(std::uint64_t value) { tb_offset = value - ns_to_ticks(now_ns()); }
 
