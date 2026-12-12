@@ -1,4 +1,5 @@
-// Hardware register dispatch (0xCC000000), the processor interface and the memory interface.
+// Hardware register dispatch (0xCC000000, and 0xCD000000 on a Wii), the processor interface and the
+// memory interface.
 #include "gcrt/io.hpp"
 #include "gcrt/runtime.hpp"
 
@@ -61,8 +62,20 @@ struct MemoryInterface final : Device {
 ProcessorInterface pi_device;
 MemoryInterface mi_device;
 
+Device* hollywood = nullptr;
+
+// GameCube registers at 0xCC000000. A Wii also has Hollywood's at 0xCD000000 (and its
+// 0xCD800000 mirror), where 0x6000-0x6FFF repeats the legacy DI, SI, EXI and AI.
 Device* find(std::uint32_t ea, std::uint32_t& offset) {
     std::uint32_t pa = ea & 0x0000FFFFu;
+    if ((ea & 0xFFFF0000u) != 0xCC000000u) {
+        const std::uint32_t window = ea & 0xFF7F0000u;
+        if (!hollywood || window != 0xCD000000u) return nullptr;
+        if ((pa & 0xF000u) != 0x6000u) {
+            offset = ea & 0x7FFFu;
+            return hollywood;
+        }
+    }
     for (auto& m : mappings)
         if (pa >= m.base && pa < m.base + m.size) {
             offset = pa - m.base;
@@ -81,6 +94,7 @@ void gather_sync() {
 } // namespace
 
 void register_device(std::uint32_t base, std::uint32_t size, Device* device) { mappings.push_back({base, size, device}); }
+void register_hollywood(Device* device) { hollywood = device; }
 void set_gather_pipe(GatherPipe* p) { pipe = p; }
 void set_efb_access(EfbAccess* e) { efb = e; }
 
@@ -88,6 +102,7 @@ std::uint32_t pi_mask() { return pi_device.mask; }
 std::uint32_t pi_cause() {
     std::uint32_t cause = pi_device.latched;
     for (auto& m : mappings) cause |= m.device->irq();
+    if (hollywood) cause |= hollywood->irq();
     return cause;
 }
 void interrupts_changed() {
@@ -127,7 +142,7 @@ uint16_t gc_io_read16(uint32_t ea) {
     }
     std::uint32_t o;
     Device* d = find(ea, o);
-    if (!d || (ea & 0xFFFF0000u) != 0xCC000000u) unmapped("16-bit read", ea);
+    if (!d) unmapped("16-bit read", ea);
     return static_cast<uint16_t>(d->read16(o));
 }
 
@@ -136,7 +151,7 @@ uint32_t gc_io_read32(uint32_t ea) {
     if ((ea >> 24) == 0xC8) return efb ? efb->read32(ea) : 0;
     std::uint32_t o;
     Device* d = find(ea, o);
-    if (!d || (ea & 0xFFFF0000u) != 0xCC000000u) unmapped("32-bit read", ea);
+    if (!d) unmapped("32-bit read", ea);
     return d->read32(o);
 }
 
@@ -164,7 +179,7 @@ void gc_io_write16(uint32_t ea, uint16_t v) {
     }
     std::uint32_t o;
     Device* d = find(ea, o);
-    if (!d || (ea & 0xFFFF0000u) != 0xCC000000u) unmapped("16-bit write", ea);
+    if (!d) unmapped("16-bit write", ea);
     d->write16(o, v);
 }
 
@@ -183,7 +198,7 @@ void gc_io_write32(uint32_t ea, uint32_t v) {
     }
     std::uint32_t o;
     Device* d = find(ea, o);
-    if (!d || (ea & 0xFFFF0000u) != 0xCC000000u) unmapped("32-bit write", ea);
+    if (!d) unmapped("32-bit write", ea);
     d->write32(o, v);
 }
 

@@ -14,6 +14,7 @@ namespace gcrt {
 namespace {
 
 std::unique_ptr<starlet::disc::DiscImage> disc;
+std::unique_ptr<starlet::disc::GameVolume> volume;   // Wii only
 
 struct DiscInterface final : Device {
     std::uint32_t sr = 0, cvr = 0, cmd[3] = {}, mar = 0, length = 0, cr = 0, imm = 0, cfg = 0;
@@ -172,15 +173,39 @@ bool disc_read(std::uint64_t offset, void* destination, std::size_t size) {
     }
 }
 
-bool di_init(const std::string& path, std::string& error) {
+bool disc_is_wii() { return volume != nullptr; }
+std::uint64_t disc_size() { return disc ? disc->size() : 0; }
+
+bool partition_read(std::uint64_t offset, void* destination, std::size_t size) {
+    if (!volume) return false;
+    try {
+        volume->read(offset, destination, size);
+        return true;
+    } catch (const starlet::disc::DiscError& e) {
+        log("partition read %llx+%zx: %s\n", (unsigned long long)offset, size, e.what());
+        return false;
+    }
+}
+
+bool di_open(const std::string& path, std::string& error) {
     try {
         disc = starlet::disc::open_disc_image(path);
+        std::uint8_t magic[4];
+        disc->read(0x18, magic, 4);
+        if (magic[0] == 0x5D && magic[1] == 0x1C && magic[2] == 0x9E && magic[3] == 0xA3) {
+            volume = std::make_unique<starlet::disc::GameVolume>(*disc);
+            if (!volume->wii()) {
+                error = "a Wii disc needs an RVZ or WIA image: an ISO keeps the game encrypted";
+                return false;
+            }
+        }
     } catch (const starlet::disc::DiscError& e) {
         error = e.what();
         return false;
     }
-    register_device(0x6000, 0x40, &di);
     return true;
 }
+
+void di_init() { register_device(0x6000, 0x40, &di); }
 
 } // namespace gcrt

@@ -81,8 +81,16 @@ void set_virtual_deadline(std::uint64_t when_ns) {
     std::uint64_t now = now_ns();
     gc_step_deadline = when_ns <= now ? gc_steps : gc_steps + (when_ns - now + kStepNs - 1) / kStepNs;
 }
-std::uint64_t ns_to_ticks(std::uint64_t ns) { return ns / 2000 * 81 + ns % 2000 * 81 / 2000; }
-std::uint64_t ticks_to_ns(std::uint64_t t) { return t / 81 * 2000 + t % 81 * 2000 / 81; }
+// Ticks per nanosecond: 81/2000 (40.5 MHz) on GameCube, 243/4000 (60.75 MHz) on Wii.
+std::uint64_t ns_to_ticks(std::uint64_t ns) {
+    if (wii()) return ns / 4000 * 243 + ns % 4000 * 243 / 4000;
+    return ns / 2000 * 81 + ns % 2000 * 81 / 2000;
+}
+std::uint64_t ticks_to_ns(std::uint64_t t) {
+    if (wii()) return t / 243 * 4000 + t % 243 * 4000 / 243;
+    return t / 81 * 2000 + t % 81 * 2000 / 81;
+}
+std::uint64_t timebase_hz() { return wii() ? 60750000 : 40500000; }
 std::uint64_t timebase() { return ns_to_ticks(now_ns()) + tb_offset; }
 void set_timebase(std::uint64_t value) { tb_offset = value - ns_to_ticks(now_ns()); }
 

@@ -13,6 +13,15 @@ namespace gcrt {
 
 constexpr std::uint32_t kRamSize = 24u * 1024 * 1024;
 constexpr std::uint32_t kAramSize = 16u * 1024 * 1024;
+// Wii: MEM2 at physical 0x10000000, mapped at 0x90000000 (cached) and 0xD0000000 (uncached).
+constexpr std::uint32_t kMem2Size = 64u * 1024 * 1024;
+constexpr std::uint32_t kMem2Physical = 0x10000000u;
+
+// ---- Console ------------------------------------------------------------------------
+// Chosen once at boot from the disc header, before memory_init.
+enum class Console : std::uint8_t { GameCube, Wii };
+extern Console console;
+inline bool wii() { return console == Console::Wii; }
 
 // ---- Memory -------------------------------------------------------------------------
 bool memory_init();
@@ -27,10 +36,17 @@ void ram_will_write(std::uint32_t physical, std::uint32_t size);
 // Write faults taken on tracked pages since start.
 std::uint64_t ram_tracking_faults();
 inline std::uint8_t* host(std::uint32_t virtual_address) { return gc_mem + virtual_address; }
-// Physical RAM address (0x00000000-0x017FFFFF) to host pointer.
-inline std::uint8_t* phys(std::uint32_t physical) { return gc_mem + 0x80000000u + (physical & 0x01FFFFFFu); }
+// Physical RAM address (MEM1 0x00000000-0x017FFFFF, Wii MEM2 0x10000000-0x13FFFFFF) to host pointer.
+inline std::uint8_t* phys(std::uint32_t physical) {
+    if (wii() && (physical & kMem2Physical)) return gc_mem + 0x90000000u + (physical & (kMem2Size - 1));
+    return gc_mem + 0x80000000u + (physical & 0x01FFFFFFu);
+}
 inline bool phys_ok(std::uint32_t physical, std::uint32_t size) {
     physical &= 0x3FFFFFFFu;
+    if (wii() && physical >= kMem2Physical) {
+        physical -= kMem2Physical;
+        return physical < kMem2Size && size <= kMem2Size - physical;
+    }
     return physical < kRamSize && size <= kRamSize - physical;
 }
 inline std::uint32_t read32(std::uint32_t va) { return gc_ld32(gc_mem, va); }
@@ -47,7 +63,8 @@ void log(const char* format, ...);
 extern int verbosity;
 
 // ---- Time and events (host monotonic clock) ------------------------------------------
-constexpr std::uint64_t kTimebaseHz = 40500000;   // bus clock / 4
+// Time base: bus clock / 4, 40.5 MHz on GameCube and 60.75 MHz on Wii.
+std::uint64_t timebase_hz();
 std::uint64_t now_ns();
 // Deterministic mode (GCRT_VIRTUAL_TIME): see cpu.cpp.
 extern bool virtual_time;
@@ -98,7 +115,7 @@ void clear_decrementer();
 enum : std::uint32_t {
     PI_ERROR = 0x1, PI_RSW = 0x2, PI_DI = 0x4, PI_SI = 0x8, PI_EXI = 0x10, PI_AI = 0x20, PI_DSP = 0x40,
     PI_MEM = 0x80, PI_VI = 0x100, PI_PE_TOKEN = 0x200, PI_PE_FINISH = 0x400, PI_CP = 0x800, PI_DEBUG = 0x1000,
-    PI_HSP = 0x2000,
+    PI_HSP = 0x2000, PI_HOLLYWOOD = 0x4000,
 };
 // Devices call this whenever their interrupt output may have changed.
 void interrupts_changed();
@@ -130,5 +147,7 @@ struct Device {
     virtual const char* name() const = 0;
 };
 void register_device(std::uint32_t base, std::uint32_t size, Device*);
+// Wii: Hollywood's registers at 0xCD000000 (offsets 0x0000-0x7FFF but the legacy 0x6000 block).
+void register_hollywood(Device*);
 
 } // namespace gcrt

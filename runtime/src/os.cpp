@@ -234,7 +234,7 @@ void load_context(std::uint32_t ctx) {
 
 __attribute__((noinline)) void deliver(gc_ctx* c, std::uint32_t exception) {
     std::uint32_t ctx = read32(0x800000C0) | 0x80000000u;
-    if (ctx == 0x80000000u) fatal("exception %u with no current OSContext", exception);
+    if (ctx == 0x80000000u) fatal("exception %u with no current OSContext (PI cause %08x mask %08x, lr %08x)", exception, pi_cause(), pi_mask(), c->lr);
     std::uint32_t handler = read32(0x80003000u + exception * 4);
     if (!handler) fatal("exception %u with no handler", exception);
     save_registers(c, ctx);

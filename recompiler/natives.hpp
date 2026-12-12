@@ -100,11 +100,15 @@ inline const std::vector<Native>& natives() {
         // REL modules: the debugger hooks that OSLink and OSUnlink call once a module's
         // relocations are applied or undone (OSNotifyLink, OSNotifyUnlink: empty functions).
         // The runtime translates the linked modules there. Newer SDKs (Wind Waker, Twilight
-        // Princess) link in a static Link; the 2002 SDK (Animal Crossing, Mario Party 4) inlines it.
+        // Princess, the Wii SDK) link in a static Link; the 2002 SDK (Animal Crossing, Mario
+        // Party 4) inlines it.
         {"OSNotifyLink", 184, 0xf96eaf7d16917d70ull, 0, {}, false, false, true, false, true, 174},
         {"OSNotifyUnlink", 117, 0xde950d7dc5db0d89ull, 0, {}, false, false, true, false, true, 30},
         {"OSNotifyLink", 148, 0xdb387159d3161281ull, 0, {}, false, false, true, false, true, 139},
         {"OSNotifyUnlink", 37, 0x31fad102be6ca48eull, 0, {}, false, false, true, false, true, 29},
+        // The Wii SDK's, from New Super Mario Bros. Wii.
+        {"OSNotifyLink", 186, 0x4092729fd98ffae9ull, 0, {}, false, false, true, false, true, 176},
+        {"OSNotifyUnlink", 117, 0xbe02d31c39783666ull, 0, {}, false, false, true, false, true, 30},
     };
     return table;
 }

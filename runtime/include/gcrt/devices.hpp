@@ -24,9 +24,15 @@ struct PadState {
 using PadSource = std::function<PadState(int port)>;
 void si_init(PadSource);
 
-// The disc image the drive reads.
-bool di_init(const std::string& image_path, std::string& error);
+// The disc image the drive reads: di_open opens it, di_init maps the drive's registers.
+bool di_open(const std::string& image_path, std::string& error);
+void di_init();
 bool disc_read(std::uint64_t offset, void* destination, std::size_t size);
+// Whether the image opened by di_open is a Wii disc (RVZ or WIA: an ISO keeps it encrypted).
+bool disc_is_wii();
+std::uint64_t disc_size();
+// Wii: bytes of the DATA partition, decrypted, from its boot.bin.
+bool partition_read(std::uint64_t offset, void* destination, std::size_t size);
 
 // Memory card A in Dolphin's GCI folder for the game's region under saves (empty: no card),
 // slot B empty, and the IPL/RTC/SRAM chip. A memcard-a.raw image in saves, the earlier

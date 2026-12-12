@@ -320,7 +320,7 @@ struct ExternalInterface final : Device {
             interrupts_changed();
             break;
         }
-        case 0x04: c.mar = v & 0x03FFFFE0u; break;
+        case 0x04: c.mar = v & (wii() ? 0x1FFFFFE0u : 0x03FFFFE0u); break;   // a Wii also reaches MEM2
         case 0x08: c.length = v & 0x03FFFFE0u; break;
         case 0x0C:
             c.cr = v & 0x3F;

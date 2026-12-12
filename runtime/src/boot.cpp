@@ -1,9 +1,11 @@
 // Boot: what the IPL and the disc's apploader leave behind before the DOL's entry point.
-// Values follow YAGCD's low-memory map and the Dolphin SDK's OSBootInfo/BI2 layout.
+// Values follow YAGCD's low-memory map and the Dolphin SDK's OSBootInfo/BI2 layout; on a
+// Wii also what the system menu and IOS leave (wii/boot.cpp).
 #include "gcrt/gcrt.hpp"
 #include "gcrt/io.hpp"
 #include "gcrt/runtime.hpp"
 #include "gcrt/sampler.hpp"
+#include "wii/wii.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -25,7 +27,10 @@ std::uint64_t fnv1a(const std::uint8_t* p, std::size_t n) {
     return h;
 }
 
-bool load_dol(std::uint32_t dol_offset, const Program& program, std::uint32_t& entry, std::string& error) {
+using Reader = bool (*)(std::uint64_t, void*, std::size_t);
+
+bool load_dol(Reader disc_read, std::uint64_t dol_offset, const Program& program, std::uint32_t& entry,
+              std::string& error) {
     std::uint8_t header[0x100];
     if (!disc_read(dol_offset, header, sizeof header)) {
         error = "cannot read the DOL header";
@@ -60,6 +65,8 @@ bool load_dol(std::uint32_t dol_offset, const Program& program, std::uint32_t& e
 
 bool boot(const BootOptions& options, std::string& error) {
     install_fault_handler();
+    if (!di_open(options.disc, error)) return false;
+    if (disc_is_wii()) console = Console::Wii;
     if (std::getenv("GCRT_VIRTUAL_TIME")) virtual_time = true;
     if (const char* w = std::getenv("GCRT_WATCH")) {   // HEX-ADDR:HEX-SIZE, physical
         gc_watch_lo = static_cast<std::uint32_t>(std::strtoul(w, nullptr, 16)) & 0x01FFFFFF;
@@ -77,22 +84,27 @@ bool boot(const BootOptions& options, std::string& error) {
     }
     cpu_init(options.program);
     io_init();
-    if (!di_init(options.disc, error)) return false;
+    di_init();
 
+    // A Wii game's files are in the disc's DATA partition, whose boot.bin stores offsets
+    // and sizes divided by 4.
+    const Reader read = wii() ? partition_read : disc_read;
+    const unsigned shift = wii() ? 2 : 0;
     std::uint8_t disc[0x440];
-    if (!disc_read(0, disc, sizeof disc)) {
+    if (!read(0, disc, sizeof disc)) {
         error = "cannot read the disc header";
         return false;
     }
-    std::uint32_t dol_offset = be32(disc + 0x420), fst_offset = be32(disc + 0x424);
-    std::uint32_t fst_size = be32(disc + 0x428), fst_max = be32(disc + 0x42C);
+    std::uint64_t dol_offset = std::uint64_t(be32(disc + 0x420)) << shift;
+    std::uint64_t fst_offset = std::uint64_t(be32(disc + 0x424)) << shift;
+    std::uint32_t fst_size = be32(disc + 0x428) << shift, fst_max = be32(disc + 0x42C) << shift;
     std::uint32_t entry = 0;
-    if (!load_dol(dol_offset, options.program, entry, error)) return false;
+    if (!load_dol(read, dol_offset, options.program, entry, error)) return false;
 
     // FST at the top of memory, BI2 below it; the arena ends there.
     std::uint32_t fst = (0x81800000u - fst_max) & ~0x1Fu;
     std::uint32_t bi2 = fst - 0x2000;
-    if (!disc_read(fst_offset, host(fst), fst_size) || !disc_read(0x440, host(bi2), 0x2000)) {
+    if (!read(fst_offset, host(fst), fst_size) || !read(0x440, host(bi2), 0x2000)) {
         error = "cannot read the file system table";
         return false;
     }
@@ -111,6 +123,12 @@ bool boot(const BootOptions& options, std::string& error) {
     write32(0x800000F4, bi2);
     write32(0x800000F8, 162000000);      // bus clock
     write32(0x800000FC, 486000000);      // core clock
+    if (wii()) {
+        write32(0x8000002C, 0x23);       // retail Wii
+        write32(0x800000F8, 243000000);
+        write32(0x800000FC, 729000000);
+        if (!wii_boot(disc, options.saves, options.pads, error)) return false;
+    }
 
     vi_init(options.retrace);
     si_init(options.pads);

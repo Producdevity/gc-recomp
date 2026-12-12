@@ -1,7 +1,8 @@
 // Development aids for headless runs that read the game's state from guest RAM.
 //
 //   GCRT_RAM_DUMP=DIR:FROM:STEP:TO   main RAM (24 MiB, big-endian) to DIR/ram-<ms>.bin at
-//                                    guest seconds FROM, FROM+STEP, ... TO
+//                                    guest seconds FROM, FROM+STEP, ... TO; on a Wii also
+//                                    MEM2 (64 MiB) to DIR/mem2-<ms>.bin
 //   GCRT_WATCH=EXPR[,EXPR...]        prints the values every GCRT_WATCH_EVERY fields (60)
 //   GCRT_NAV=PLAN                    drives port 1 from a route plan (see Controller)
 //   GCRT_NAV_RECORD=FILE             writes the presses it makes as a GCRT_INPUT script
@@ -173,6 +174,11 @@ public:
             std::snprintf(name, sizeof name, "%s/ram-%07.0f.bin", dir_.c_str(), next_ * 1000);
             if (std::FILE* f = std::fopen(name, "wb")) {
                 std::fwrite(gcrt::host(0x80000000u), 1, gcrt::kRamSize, f);
+                std::fclose(f);
+            }
+            std::snprintf(name, sizeof name, "%s/mem2-%07.0f.bin", dir_.c_str(), next_ * 1000);
+            if (std::FILE* f = gcrt::wii() ? std::fopen(name, "wb") : nullptr) {
+                std::fwrite(gcrt::host(0x90000000u), 1, gcrt::kMem2Size, f);
                 std::fclose(f);
             }
             next_ += step_;

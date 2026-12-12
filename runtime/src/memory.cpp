@@ -1,6 +1,7 @@
 // Guest address space: a 4 GiB reservation where guest address A is host gc_mem + A.
 // MEM1 appears at 0x80000000 (cached) and 0xC0000000 (uncached) through two mappings of
-// one shared object; the locked cache sits at 0xE0000000. Everything else stays
+// one shared object, as does a Wii's MEM2 at 0x90000000 and 0xD0000000; the locked cache
+// sits at 0xE0000000. Everything else stays
 // inaccessible, so a stray guest access faults instead of corrupting host memory.
 #include "gcrt/runtime.hpp"
 
@@ -20,6 +21,7 @@
 uint8_t* gc_mem = nullptr;
 
 namespace gcrt {
+Console console = Console::GameCube;
 namespace {
 constexpr std::uint64_t kSpace = 0x100000000ull;
 constexpr std::size_t kRamMap = 32u * 1024 * 1024;
@@ -114,6 +116,15 @@ bool memory_init() {
         if (p == MAP_FAILED) return false;
     }
     close(fd);
+    if (wii()) {
+        fd = shared_memory(kMem2Size);
+        if (fd < 0) return false;
+        for (std::uint32_t at : {0x90000000u, 0xD0000000u}) {
+            void* p = mmap(gc_mem + at, kMem2Size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+            if (p == MAP_FAILED) return false;
+        }
+        close(fd);
+    }
     void* lc = mmap(gc_mem + 0xE0000000u, kLockedCache, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
     if (lc == MAP_FAILED) return false;
     aram_ = static_cast<std::uint8_t*>(std::calloc(kAramSize, 1));
