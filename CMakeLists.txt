@@ -22,6 +22,7 @@ if(GC_BUILD_RECOMPILER)
         recompiler/discover.cpp
         recompiler/image.cpp
         recompiler/ppc.cpp)
+    target_link_libraries(gcdiscover PRIVATE starlet_disc)
 endif()
 
 add_subdirectory(runtime)

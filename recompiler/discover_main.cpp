@@ -1,11 +1,12 @@
 // gcdiscover: finds the functions of a GameCube DOL without a symbol list.
 //
-//   gcdiscover (--dol main.dol | --disc game.iso) [--out symbols.txt] [--compare symbols.txt]
+//   gcdiscover (--dol main.dol | --disc game.iso/.rvz/.wia) [--out symbols.txt] [--compare symbols.txt]
 //
 // --out writes the list in dtk symbols.txt form; --compare checks it against a reference
 // list and prints every start missing from either side.
 #include "discover.hpp"
 #include "image.hpp"
+#include "starlet/disc/image.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -38,11 +39,20 @@ int main(int argc, char** argv) {
         else if (a == "--compare") compare = value();
         else die("unknown argument " + a);
     }
-    if (dol.empty() == disc.empty()) die("usage: gcdiscover (--dol DOL | --disc ISO) [--out FILE] [--compare SYMBOLS]");
+    if (dol.empty() == disc.empty()) die("usage: gcdiscover (--dol DOL | --disc IMAGE) [--out FILE] [--compare SYMBOLS]");
 
     std::string error;
     Image image;
-    if (!(disc.empty() ? image.load_dol(dol, error) : image.load_disc(disc, error))) die(error);
+    if (disc.empty()) {
+        if (!image.load_dol(dol, error)) die(error);
+    } else {
+        try {
+            auto volume_image = starlet::disc::open_disc_image(disc);
+            if (!image.load_dol_bytes(starlet::disc::GameVolume(*volume_image).main_dol(), error)) die(error);
+        } catch (const starlet::disc::DiscError& e) {
+            die(disc + ": " + e.what());
+        }
+    }
     auto t0 = std::chrono::steady_clock::now();
     DiscoveryStats stats;
     auto found = discover_functions(image, &stats);
