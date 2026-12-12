@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <exception>
 #include <string>
 
 namespace gcr {
@@ -22,6 +24,8 @@ bool ends_with(const std::string& name, const char* suffix) {
 
 constexpr std::uint8_t kRelocAddr32 = 1, kRelocAddr16Lo = 4, kRelocAddr16Hi = 5, kRelocAddr16Ha = 6;
 constexpr std::uint8_t kRelocRel24 = 10, kRelocEnd = 203;
+// The most one input byte can unpack to: an LZ11 run of 0x10110 bytes from a 4-byte token.
+constexpr std::size_t kMaxLzRatio = 0x4100;
 
 } // namespace
 
@@ -35,7 +39,7 @@ bool lz_decompress(const std::uint8_t* data, std::size_t size, std::vector<std::
         length = data[4] | data[5] << 8 | data[6] << 16 | std::size_t(data[7]) << 24;
         p = 8;
     }
-    out.reserve(length);
+    if (length > kMaxModuleBytes || length > size * kMaxLzRatio) return false;
     while (out.size() < length) {
         if (p >= size) return false;
         const std::uint8_t flags = data[p++];
@@ -80,9 +84,12 @@ bool rel_module_entries(const std::uint8_t* rel, std::size_t size, std::vector<M
     const std::uint32_t imports = be32(rel + 0x28), import_size = be32(rel + 0x2C);
     if (be32(rel + 4) || be32(rel + 8) || !sections || sections > 255 || version < 1 || version > 3) return false;
     if (import_size % 8 || imports > size || import_size > size - imports) return false;
+    // Imports may share or overlap relocation lists: each relocation is read once.
+    std::vector<bool> read(size);
     for (std::uint32_t i = 0; i < import_size; i += 8) {
         if (be32(rel + imports + i) != 0) continue;
-        for (std::size_t r = be32(rel + imports + i + 4); r + 8 <= size; r += 8) {
+        for (std::size_t r = be32(rel + imports + i + 4); r + 8 <= size && !read[r]; r += 8) {
+            read[r] = true;
             const std::uint8_t type = rel[r + 2];
             const std::uint32_t target = be32(rel + r + 4);
             if (type == kRelocEnd) break;
@@ -94,20 +101,49 @@ bool rel_module_entries(const std::uint8_t* rel, std::size_t size, std::vector<M
     return true;
 }
 
-std::vector<ModuleEntry> module_entries(starlet::disc::GameVolume& volume) {
+std::vector<ModuleFile> module_files(starlet::disc::GameVolume& volume) {
     const starlet::disc::FileTable table(volume.fst(), volume.shift());
-    std::vector<ModuleEntry> entries;
-    std::vector<std::uint8_t> bytes, plain;
+    std::vector<ModuleFile> files;
     for (std::uint32_t n = 0; n < table.size(); ++n) {
         const starlet::disc::FstEntry& e = table.entry(n);
         if (e.directory) continue;
         const bool packed = ends_with(e.name, ".rel.LZ");
-        if (!packed && !ends_with(e.name, ".rel")) continue;
-        bytes.resize(e.length);
-        volume.read(e.offset, bytes.data(), bytes.size());
-        if (packed && !lz_decompress(bytes.data(), bytes.size(), plain)) continue;
-        const std::vector<std::uint8_t>& rel = packed ? plain : bytes;
-        rel_module_entries(rel.data(), rel.size(), entries);
+        if (packed || ends_with(e.name, ".rel")) files.push_back({table.path(n), e.offset, e.length, packed});
+    }
+    return files;
+}
+
+std::vector<std::uint8_t> module_key(const std::vector<ModuleFile>& files) {
+    std::vector<std::uint8_t> key;
+    for (const ModuleFile& f : files) {
+        key.insert(key.end(), f.path.begin(), f.path.end());
+        key.push_back(0);
+        for (int shift = 56; shift >= 0; shift -= 8) key.push_back(static_cast<std::uint8_t>(f.offset >> shift));
+        for (int shift = 24; shift >= 0; shift -= 8) key.push_back(static_cast<std::uint8_t>(f.length >> shift));
+    }
+    return key;
+}
+
+std::vector<ModuleEntry> module_entries(starlet::disc::GameVolume& volume, const std::vector<ModuleFile>& files) {
+    std::vector<ModuleEntry> entries;
+    std::vector<std::uint8_t> bytes, plain;
+    for (const ModuleFile& f : files) {
+        const char* problem = nullptr;
+        try {
+            if (f.length > kMaxModuleBytes) {
+                problem = "too large";
+            } else {
+                bytes.resize(f.length);
+                volume.read(f.offset, bytes.data(), bytes.size());
+                if (f.packed && !lz_decompress(bytes.data(), bytes.size(), plain)) problem = "bad LZ data";
+                else if (!rel_module_entries(f.packed ? plain.data() : bytes.data(), f.packed ? plain.size() : bytes.size(), entries))
+                    problem = "not a REL";
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "modules: %s skipped: %s\n", f.path.c_str(), e.what());
+            continue;
+        }
+        if (problem) std::fprintf(stderr, "modules: %s skipped: %s\n", f.path.c_str(), problem);
     }
     std::sort(entries.begin(), entries.end(), [](const ModuleEntry& a, const ModuleEntry& b) {
         return a.address != b.address ? a.address < b.address : a.call > b.call;
@@ -116,6 +152,10 @@ std::vector<ModuleEntry> module_entries(starlet::disc::GameVolume& volume) {
                               [](const ModuleEntry& a, const ModuleEntry& b) { return a.address == b.address; }),
                   entries.end());
     return entries;
+}
+
+std::vector<ModuleEntry> module_entries(starlet::disc::GameVolume& volume) {
+    return module_entries(volume, module_files(volume));
 }
 
 } // namespace gcr

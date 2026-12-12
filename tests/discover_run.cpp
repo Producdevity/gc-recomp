@@ -81,6 +81,19 @@ bool check_lz() {
         std::printf("FAIL lz11 reference before the start\n");
         return false;
     }
+    std::vector<std::uint8_t> huge = {0x11, 0, 0, 0, 0x01, 0x00, 0x00, 0x02, 0x00, 'A'};   // 32 MiB + 1
+    huge.resize(0x1000);   // enough input for that size
+    const std::vector<std::uint8_t> ratio = {0x11, 0, 0, 0, 0x00, 0x10, 0x00, 0x01, 0x00, 'A'};   // 16 MiB from 10 bytes
+    std::vector<std::uint8_t> truncated = lz11_long;
+    truncated.pop_back();
+    if (gcr::lz_decompress(huge.data(), huge.size(), out) || gcr::lz_decompress(ratio.data(), ratio.size(), out)) {
+        std::printf("FAIL lz size beyond the limits accepted\n");
+        return false;
+    }
+    if (gcr::lz_decompress(truncated.data(), truncated.size(), out) || gcr::lz_decompress(lz11.data(), 3, out)) {
+        std::printf("FAIL truncated lz accepted\n");
+        return false;
+    }
     return true;
 }
 
@@ -123,6 +136,24 @@ bool check_rel() {
     put32(rel, 0x1C, 0);
     if (gcr::rel_module_entries(rel.data(), rel.size(), out)) {
         std::printf("FAIL rel version 0 accepted\n");
+        return false;
+    }
+    // 100000 imports sharing one list, the last two starting inside it: each relocation read once.
+    constexpr std::size_t kImports = 100000, kList = 0x40 + 8 * kImports;
+    std::vector<std::uint8_t> shared(kList + 0x20, 0);
+    put32(shared, 0x0C, 1);
+    put32(shared, 0x1C, 3);
+    put32(shared, 0x28, 0x40);
+    put32(shared, 0x2C, 8 * kImports);
+    for (std::size_t i = 0; i < kImports; ++i) put32(shared, 0x44 + 8 * i, i + 2 < kImports ? kList : kList + 8);
+    shared[kList + 2] = 10;
+    put32(shared, kList + 4, 0x80001000);
+    shared[kList + 10] = 1;
+    put32(shared, kList + 12, 0x80002000);
+    shared[kList + 18] = 203;
+    out.clear();
+    if (!gcr::rel_module_entries(shared.data(), shared.size(), out) || out.size() != 2) {
+        std::printf("FAIL rel shared relocation list: %zu entries\n", out.size());
         return false;
     }
     return true;

@@ -48,7 +48,11 @@ int main(int argc, char** argv) {
             auto image = starlet::disc::open_disc_image(disc);
             starlet::disc::GameVolume volume(*image);
             r.dol_bytes = volume.main_dol();
-            if (r.symbols.empty()) r.module_entries = gcr::module_entries(volume);
+            if (r.symbols.empty()) {
+                const std::vector<gcr::ModuleFile> files = gcr::module_files(volume);
+                r.module_key = gcr::module_key(files);
+                r.module_entries = gcr::module_entries(volume, files);
+            }
         } catch (const starlet::disc::DiscError& e) {
             std::fprintf(stderr, "gcbe: %s: %s\n", disc.c_str(), e.what());
             return 1;
