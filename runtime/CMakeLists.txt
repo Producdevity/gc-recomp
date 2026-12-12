@@ -28,19 +28,13 @@ add_library(gcrt STATIC
     src/sampler.cpp
     src/si.cpp
     src/vi.cpp
-    src/wii/bluetooth.cpp
     src/wii/boot.cpp
-    src/wii/di.cpp
-    src/wii/es.cpp
-    src/wii/fs.cpp
     src/wii/hollywood.cpp
-    src/wii/ios.cpp
-    src/wii/remote.cpp
-    src/wii/stm.cpp)
+    src/wii/remote.cpp)
 target_include_directories(gcrt PUBLIC include PRIVATE src)
 target_compile_features(gcrt PUBLIC cxx_std_17)
 find_package(Threads REQUIRED)
-target_link_libraries(gcrt PUBLIC starlet_gx starlet_disc starlet_card starlet::dsp starlet::dsp_recording Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(gcrt PUBLIC starlet_gx starlet_disc starlet_card starlet::dsp starlet::dsp_recording starlet::ios Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(gcrt PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 if(GC_DSP_LLE)
     target_sources(gcrt PRIVATE src/dsp_lle.cpp)

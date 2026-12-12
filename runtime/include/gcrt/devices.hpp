@@ -1,6 +1,8 @@
 // Device modules and their host-side hooks.
 #pragma once
 
+#include "starlet/ios/ios.hpp"
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -24,18 +26,9 @@ struct PadState {
 using PadSource = std::function<PadState(int port)>;
 void si_init(PadSource);
 
-// Wii: one Wii Remote with no extension, its buttons in the order of its input reports.
-namespace remote {
-enum : std::uint16_t {
-    kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010, kHome = 0x0080,
-    kLeft = 0x0100, kRight = 0x0200, kDown = 0x0400, kUp = 0x0800, kPlus = 0x1000,
-};
-}
-struct RemoteState {
-    bool connected = false;
-    std::uint16_t buttons = 0;
-    bool shaking = false;
-};
+// Wii: one Wii Remote with no extension, as starlet::ios emulates it.
+namespace remote = starlet::ios::remote;
+using RemoteState = starlet::ios::Remote;
 using RemoteSource = std::function<RemoteState(int remote)>;
 // A pad standing in for a remote. Upright: d-pad or stick, A, B, X 1, Y 2, Start +, Z -, L Home,
 // R shakes. Sideways (the d-pad on the left): d-pad or stick turned with it, A 2, B or Y 1,
@@ -52,6 +45,9 @@ bool disc_is_wii();
 std::uint64_t disc_size();
 // Wii: bytes of the DATA partition, decrypted, from its boot.bin.
 bool partition_read(std::uint64_t offset, void* destination, std::size_t size);
+// The image di_open opened, and on Wii its DATA partition; null before.
+starlet::disc::DiscImage* disc_image();
+starlet::disc::GameVolume* disc_volume();
 
 // Memory card A in Dolphin's GCI folder for the game's region under saves (empty: no card),
 // slot B empty, and the IPL/RTC/SRAM chip. A memcard-a.raw image in saves, the earlier

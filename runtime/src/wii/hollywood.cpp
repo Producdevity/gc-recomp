@@ -9,7 +9,7 @@
 #include "wii/hollywood.hpp"
 
 #include "gcrt/runtime.hpp"
-#include "wii/ios.hpp"
+#include "starlet/ios/ios.hpp"
 
 #include <deque>
 
@@ -42,7 +42,7 @@ struct Hollywood final : Device {
         if (replies.empty() || (ctrl & (Y1 | Y2)) || (irq_flags & kIrqIpc)) return;
         arm_msg = replies.front();
         replies.pop_front();
-        ios::write_reply(arm_msg);
+        starlet::ios::write_reply(arm_msg);
         ctrl |= Y1;
         update();
     }
@@ -84,7 +84,7 @@ struct Hollywood final : Device {
                 const std::uint32_t request = ppc_msg;
                 ctrl |= Y2;   // acknowledged before IOS looks at it
                 update();
-                ios::submit(request);
+                starlet::ios::submit(request);
             }
             if (v & X2) schedule_send(kReplyGapNs);
             update();

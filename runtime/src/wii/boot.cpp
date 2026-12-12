@@ -1,17 +1,18 @@
 // Wii boot: what the system menu, the apploader and IOS leave before the DOL's entry point.
-// Low-memory globals after WiiBrew's Memory Map page; the ticket and TMD come from the DATA
-// partition's header, found through the partition table at 0x40000.
+// Low-memory globals after WiiBrew's Memory Map page. IOS is starlet::ios, reached through
+// Hollywood's IPC registers.
 #include "wii/wii.hpp"
 
 #include "gcrt/devices.hpp"
+#include "gcrt/gx.hpp"
 #include "gcrt/runtime.hpp"
-#include "wii/bluetooth.hpp"
+#include "starlet/ios/ios.hpp"
 #include "wii/hollywood.hpp"
-#include "wii/ios.hpp"
 
 #include <cerrno>
+#include <cstdlib>
+#include <stdexcept>
 #include <sys/stat.h>
-#include <vector>
 
 namespace gcrt {
 namespace {
@@ -20,45 +21,38 @@ std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
 }
 
-// The DATA partition's ticket and TMD.
-bool read_title(ios::Title& title, std::string& error) {
-    std::uint8_t table[0x20];
-    if (!disc_read(0x40000, table, sizeof table)) {
-        error = "cannot read the partition table";
-        return false;
+class IosHost final : public starlet::ios::Host {
+public:
+    RemoteSource remotes;
+
+    std::uint8_t* memory(std::uint32_t physical, std::uint32_t size) override {
+        return phys_ok(physical, size) ? phys(physical) : nullptr;
     }
-    for (int group = 0; group < 4; ++group) {
-        const std::uint32_t count = be32(table + 8 * group);
-        const std::uint64_t at = std::uint64_t(be32(table + 8 * group + 4)) << 2;
-        for (std::uint32_t i = 0; i < count && i < 64; ++i) {
-            std::uint8_t entry[8];
-            if (!disc_read(at + 8 * i, entry, 8) || be32(entry + 4) != 0) continue;
-            const std::uint64_t partition = std::uint64_t(be32(entry)) << 2;
-            std::uint8_t header[0x2C0];
-            if (!disc_read(partition, header, sizeof header)) break;
-            title.ticket.assign(header, header + 0x2A4);
-            const std::uint32_t tmd_size = be32(header + 0x2A4);
-            const std::uint64_t tmd_at = std::uint64_t(be32(header + 0x2A8)) << 2;
-            if (tmd_size < 0x1E4 || tmd_size > 0x49E4) break;
-            title.tmd.resize(tmd_size);
-            if (!disc_read(partition + tmd_at, title.tmd.data(), tmd_size)) break;
-            title.id = std::uint64_t(be32(&title.tmd[0x18C])) << 32 | be32(&title.tmd[0x190]);
-            title.group = static_cast<std::uint16_t>(title.tmd[0x198] << 8 | title.tmd[0x199]);
-            return true;
-        }
+    void before_write(std::uint32_t physical, std::uint32_t size) override {
+        physical &= 0x3FFFFFFFu;
+        gx_before_dma(physical, size, true);
+        ram_will_write(physical, size);
     }
-    error = "the disc has no readable DATA partition";
-    return false;
-}
+    void schedule(std::uint64_t delay_ns, std::function<void()> run) override { schedule_in(delay_ns, std::move(run)); }
+    void reply(std::uint32_t request) override { hollywood::reply(request); }
+    starlet::ios::Remote remote(int n) override { return remotes ? remotes(n) : RemoteState{}; }
+    void log(const char* line) override { gcrt::log("%s\n", line); }
+};
+IosHost ios_host;
 
 } // namespace
 
 constexpr std::uint64_t kSingleLayerSize = 0x118240000ull;
 
 bool wii_boot(const std::uint8_t* boot_bin, const std::string& saves, RemoteSource remotes, std::string& error) {
-    ios::Title title;
-    if (!read_title(title, error)) return false;
-    const std::uint32_t ios_version = be32(&title.tmd[0x188]);   // low word of the IOS title ID
+    starlet::ios::Config config;
+    try {
+        config.title = starlet::ios::read_title(*disc_image());
+    } catch (const starlet::disc::DiscError& e) {
+        error = e.what();
+        return false;
+    }
+    const std::uint32_t ios_version = config.title.ios();
 
     write32(0x80000018, 0x5D1C9EA3);      // Wii disc magic
     write32(0x80003100, kRamSize);        // MEM1: physical and simulated size, end
@@ -91,9 +85,19 @@ bool wii_boot(const std::uint8_t* boot_bin, const std::string& saves, RemoteSour
         return false;
     }
     hollywood::init();
-    log("gcrt: Wii title %016llx, IOS%u, NAND in %s\n", (unsigned long long)title.id, ios_version, nand.c_str());
-    if (!ios::init(nand, std::move(title), error)) return false;
-    ios::add_bluetooth(std::move(remotes));
+    log("gcrt: Wii title %016llx, IOS%u, NAND in %s\n", (unsigned long long)config.title.id, ios_version, nand.c_str());
+    config.nand = nand;
+    config.disc = disc_image();
+    config.volume = disc_volume();
+    if (const char* v = std::getenv("GCRT_IOS_TRACE")) config.verbosity = std::atoi(v);
+    config.trace_bluetooth = std::getenv("GCRT_BT_TRACE") != nullptr;
+    ios_host.remotes = std::move(remotes);
+    try {
+        starlet::ios::start(ios_host, std::move(config));
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
     return true;
 }
 

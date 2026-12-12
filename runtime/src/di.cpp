@@ -187,6 +187,9 @@ bool partition_read(std::uint64_t offset, void* destination, std::size_t size) {
     }
 }
 
+starlet::disc::DiscImage* disc_image() { return disc.get(); }
+starlet::disc::GameVolume* disc_volume() { return volume.get(); }
+
 bool di_open(const std::string& path, std::string& error) {
     try {
         disc = starlet::disc::open_disc_image(path);
