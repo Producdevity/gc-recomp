@@ -55,7 +55,7 @@ bool read_title(ios::Title& title, std::string& error) {
 
 constexpr std::uint64_t kSingleLayerSize = 0x118240000ull;
 
-bool wii_boot(const std::uint8_t* boot_bin, const std::string& saves, PadSource pads, std::string& error) {
+bool wii_boot(const std::uint8_t* boot_bin, const std::string& saves, RemoteSource remotes, std::string& error) {
     ios::Title title;
     if (!read_title(title, error)) return false;
     const std::uint32_t ios_version = be32(&title.tmd[0x188]);   // low word of the IOS title ID
@@ -93,7 +93,7 @@ bool wii_boot(const std::uint8_t* boot_bin, const std::string& saves, PadSource 
     hollywood::init();
     log("gcrt: Wii title %016llx, IOS%u, NAND in %s\n", (unsigned long long)title.id, ios_version, nand.c_str());
     if (!ios::init(nand, std::move(title), error)) return false;
-    ios::add_bluetooth(std::move(pads));
+    ios::add_bluetooth(std::move(remotes));
     return true;
 }
 

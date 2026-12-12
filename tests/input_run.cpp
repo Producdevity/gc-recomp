@@ -1,4 +1,5 @@
-// Input scripts (runtime/src/input.cpp): buttons, main stick and C-stick directions.
+// Input scripts (runtime/src/input.cpp): buttons, main stick and C-stick directions; a pad as a
+// Wii Remote (runtime/src/wii/remote.cpp).
 #include "gcrt/devices.hpp"
 #include "gcrt/input.hpp"
 
@@ -23,6 +24,19 @@ int main() {
     check(q.buttons == 0 && q.stick_x == 128 && q.cstick_x == 228 && q.cstick_y == 128, "C-stick right alone");
     std::string bad;
     check(!script.parse("1:cnorth", bad), "unknown directions are refused");
+
+    gcrt::PadState pad;
+    pad.connected = true;
+    pad.buttons = gcrt::PAD_A | gcrt::PAD_X | gcrt::PAD_START;
+    pad.stick_x = 255;
+    const gcrt::RemoteState up = gcrt::remote_from_pad(pad, gcrt::RemoteHold::upright);
+    check(up.connected && up.buttons == (gcrt::remote::kA | gcrt::remote::kOne | gcrt::remote::kPlus | gcrt::remote::kRight) &&
+              !up.shaking,
+          "upright remote: A, X as 1, Start as +, stick right");
+    const gcrt::RemoteState side = gcrt::remote_from_pad(pad, gcrt::RemoteHold::sideways);
+    check(side.buttons == (gcrt::remote::kTwo | gcrt::remote::kPlus | gcrt::remote::kDown) && side.shaking,
+          "sideways remote: A as 2, stick right as d-pad down, X shakes");
+    check(!gcrt::remote_from_pad(gcrt::PadState{}, gcrt::RemoteHold::sideways).connected, "no pad, no remote");
     if (failures) return 1;
     std::printf("input: ok\n");
     return 0;

@@ -24,6 +24,25 @@ struct PadState {
 using PadSource = std::function<PadState(int port)>;
 void si_init(PadSource);
 
+// Wii: one Wii Remote with no extension, its buttons in the order of its input reports.
+namespace remote {
+enum : std::uint16_t {
+    kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010, kHome = 0x0080,
+    kLeft = 0x0100, kRight = 0x0200, kDown = 0x0400, kUp = 0x0800, kPlus = 0x1000,
+};
+}
+struct RemoteState {
+    bool connected = false;
+    std::uint16_t buttons = 0;
+    bool shaking = false;
+};
+using RemoteSource = std::function<RemoteState(int remote)>;
+// A pad standing in for a remote. Upright: d-pad or stick, A, B, X 1, Y 2, Start +, Z -, L Home,
+// R shakes. Sideways (the d-pad on the left): d-pad or stick turned with it, A 2, B or Y 1,
+// Start +, Z -, L A, X or R shakes.
+enum class RemoteHold { upright, sideways };
+RemoteState remote_from_pad(const PadState&, RemoteHold);
+
 // The disc image the drive reads: di_open opens it, di_init maps the drive's registers.
 bool di_open(const std::string& image_path, std::string& error);
 void di_init();

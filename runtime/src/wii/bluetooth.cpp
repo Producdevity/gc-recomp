@@ -1,7 +1,7 @@
 // /dev/usb/oh1/57e/305: the Wii's Bluetooth controller, emulated at the HCI level, with one
 // Wii Remote that is already paired (SYSCONF BT.DINF) and connects once the stack enables page
-// scan. The remote has no extension and no pointer; it reports buttons and acceleration from
-// pad port 1, held sideways. After WiiBrew's /dev/usb/oh1 and Wiimote pages and the Bluetooth
+// scan. The remote has no extension and no pointer; it reports the buttons and shaking of
+// remote 1 from the port's RemoteSource. After WiiBrew's /dev/usb/oh1 and Wiimote pages and the Bluetooth
 // core specification (HCI, L2CAP).
 #include "gcrt/runtime.hpp"
 #include "wii/bluetooth.hpp"
@@ -37,11 +37,6 @@ void remote_wire_address(std::uint8_t out[6]) {
 }
 
 // Core buttons as the remote sends them (first byte high).
-enum : std::uint16_t {
-    kLeft = 0x0100, kRight = 0x0200, kDown = 0x0400, kUp = 0x0800, kPlus = 0x1000,
-    kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010, kHome = 0x0080,
-};
-
 struct Channel {
     std::uint16_t psm = 0, local = 0, remote = 0;
     bool connected = false, we_configured = false, they_configured = false;
@@ -50,7 +45,7 @@ struct Channel {
 
 class Bluetooth {
 public:
-    PadSource pads;
+    RemoteSource remotes;
 
     Result control(const Request& r) {
         if (r.in.size() < 6 || r.io.empty()) return done(kEInval);
@@ -670,30 +665,14 @@ private:
         } while (offset < size);
     }
 
-    // Pad port 1 as a sideways remote: the d-pad and main stick turn with it, A is 2 and B is 1,
-    // X (or R) shakes, Start is +, Z is -, L is A.
-    PadState pad() const { return pads ? pads(0) : PadState{}; }
+    RemoteState remote() const { return remotes ? remotes(0) : RemoteState{}; }
     std::uint16_t current_buttons() const {
-        const PadState p = pad();
-        if (!p.connected) return 0;
-        std::uint16_t b = 0;
-        const bool up = (p.buttons & 0x0008) || p.stick_y > 192, down = (p.buttons & 0x0004) || p.stick_y < 64;
-        const bool left = (p.buttons & 0x0001) || p.stick_x < 64, right = (p.buttons & 0x0002) || p.stick_x > 192;
-        if (up) b |= kRight;
-        if (down) b |= kLeft;
-        if (left) b |= kUp;
-        if (right) b |= kDown;
-        if (p.buttons & 0x0100) b |= kTwo;
-        if (p.buttons & 0x0200) b |= kOne;
-        if (p.buttons & 0x0800) b |= kOne;
-        if (p.buttons & 0x1000) b |= kPlus;
-        if (p.buttons & 0x0010) b |= kMinus;
-        if (p.buttons & 0x0040) b |= kA;
-        return b;
+        const RemoteState r = remote();
+        return r.connected ? r.buttons : 0;
     }
     bool shaking() const {
-        const PadState p = pad();
-        return p.connected && (p.buttons & (0x0400 | 0x0020));
+        const RemoteState r = remote();
+        return r.connected && r.shaking;
     }
     // Ten-bit acceleration: lying flat, face up (one g on Z), or swinging while shaken.
     void acceleration(std::uint16_t a[3]) {
@@ -775,8 +754,8 @@ struct BluetoothService final : Service {
 
 } // namespace
 
-void add_bluetooth(PadSource pads) {
-    bluetooth.pads = std::move(pads);
+void add_bluetooth(RemoteSource remotes) {
+    bluetooth.remotes = std::move(remotes);
     add_service("/dev/usb/oh1/57e/305", &bluetooth_service);
 }
 

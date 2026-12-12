@@ -18,6 +18,9 @@ struct BootOptions {
     bool gx_thread = false;   // run the GX backend on its own thread
     RetraceHook retrace;
     PadSource pads;
+    // Wii Remotes; empty: remote 1 from pad port 1 by remote_from_pad, held as GCRT_REMOTE says
+    // (upright, or sideways).
+    RemoteSource remotes;
     AudioSink audio;
 };
 

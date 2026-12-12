@@ -127,7 +127,15 @@ bool boot(const BootOptions& options, std::string& error) {
         write32(0x8000002C, 0x23);       // retail Wii
         write32(0x800000F8, 243000000);
         write32(0x800000FC, 729000000);
-        if (!wii_boot(disc, options.saves, options.pads, error)) return false;
+        RemoteSource remotes = options.remotes;
+        if (!remotes) {
+            const char* hold = std::getenv("GCRT_REMOTE");
+            const RemoteHold h = hold && std::strcmp(hold, "sideways") == 0 ? RemoteHold::sideways : RemoteHold::upright;
+            remotes = [pads = options.pads, h](int n) {
+                return n == 0 && pads ? remote_from_pad(pads(0), h) : RemoteState{};
+            };
+        }
+        if (!wii_boot(disc, options.saves, std::move(remotes), error)) return false;
     }
 
     vi_init(options.retrace);

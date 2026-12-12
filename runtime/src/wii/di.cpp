@@ -50,7 +50,7 @@ public:
             if (out_size >= 4) put32({out, out_size}, error_);
             error_ = 0;
             return done(kDiOk);
-        case 0xDA: {   // ReadDiskBca: blank, but for the 1 at 0x33 NSMBW checks for
+        case 0xDA: {   // ReadDiskBca: a retail disc's is zero but for a 1 at 0x33, which games check
             std::uint8_t bca[0x40] = {};
             bca[0x33] = 1;
             if (out_size < sizeof bca || !write_guest(out, bca, sizeof bca)) return done(kDiError);

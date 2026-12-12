@@ -5,7 +5,8 @@
 //
 // Input comes from GCRT_INPUT (timed script) or GCRT_NAV (a plan steered by guest-RAM
 // state, recorded with GCRT_NAV_RECORD); GCRT_WATCH and GCRT_RAM_DUMP read guest RAM. See
-// nav.hpp. GCRT_SLOW_MS adds guest time per field in virtual-time runs; there, a run that
+// nav.hpp. On a Wii, pad port 1 is remote 1, upright or held as GCRT_REMOTE=sideways says
+// (gcrt::remote_from_pad). GCRT_SLOW_MS adds guest time per field in virtual-time runs; there, a run that
 // passes no field for 10 s of host time stops with the sampler's report (GCRT_SAMPLE).
 #include "gcrt/gcrt.hpp"
 #include "gcrt/devices.hpp"

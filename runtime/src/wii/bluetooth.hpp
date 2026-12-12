@@ -10,6 +10,6 @@ namespace gcrt::ios {
 
 constexpr std::uint8_t kRemoteAddress[6] = {0x00, 0x19, 0x1D, 0x52, 0x4D, 0x01};
 
-void add_bluetooth(PadSource pads);
+void add_bluetooth(RemoteSource remotes);
 
 } // namespace gcrt::ios
