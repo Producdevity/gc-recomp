@@ -191,6 +191,7 @@ starlet::disc::DiscImage* disc_image() { return disc.get(); }
 starlet::disc::GameVolume* disc_volume() { return volume.get(); }
 
 bool di_open(const std::string& path, std::string& error) {
+    volume.reset();
     try {
         disc = starlet::disc::open_disc_image(path);
         std::uint8_t magic[4];

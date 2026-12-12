@@ -17,6 +17,12 @@ add_executable(gc-dsp-poll-test dsp_poll_run.cpp)
 target_link_libraries(gc-dsp-poll-test PRIVATE gcrt)
 add_test(NAME dsp_poll COMMAND gc-dsp-poll-test)
 
+# Wii: Hollywood's IPC registers with IOS, and the physical ranges of MEM1 and MEM2.
+add_executable(gc-hollywood-test hollywood_run.cpp)
+target_include_directories(gc-hollywood-test PRIVATE ../runtime/src)
+target_link_libraries(gc-hollywood-test PRIVATE gcrt)
+add_test(NAME hollywood COMMAND gc-hollywood-test)
+
 # Input scripts.
 add_executable(gc-input-test input_run.cpp)
 target_link_libraries(gc-input-test PRIVATE gcrt)

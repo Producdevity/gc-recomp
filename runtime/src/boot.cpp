@@ -66,7 +66,7 @@ bool load_dol(Reader disc_read, std::uint64_t dol_offset, const Program& program
 bool boot(const BootOptions& options, std::string& error) {
     install_fault_handler();
     if (!di_open(options.disc, error)) return false;
-    if (disc_is_wii()) console = Console::Wii;
+    console = disc_is_wii() ? Console::Wii : Console::GameCube;
     if (std::getenv("GCRT_VIRTUAL_TIME")) virtual_time = true;
     if (const char* w = std::getenv("GCRT_WATCH")) {   // HEX-ADDR:HEX-SIZE, physical
         gc_watch_lo = static_cast<std::uint32_t>(std::strtoul(w, nullptr, 16)) & 0x01FFFFFF;

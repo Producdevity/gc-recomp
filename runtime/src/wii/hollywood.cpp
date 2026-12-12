@@ -74,11 +74,20 @@ struct Hollywood final : Device {
         const std::uint32_t w = read32(o & ~3u);
         return (o & 2) ? (w & 0xFFFF) : (w >> 16);
     }
-    void write32(std::uint32_t o, std::uint32_t v) override {
+    void write32(std::uint32_t o, std::uint32_t v) override { store(o, v, ~0u); }
+    // Only the written half changes, so a 1 in the other half clears nothing.
+    void write16(std::uint32_t o, std::uint32_t v) override {
+        const bool low = o & 2;
+        store(o & ~3u, low ? (v & 0xFFFF) : (v << 16), low ? 0xFFFFu : 0xFFFF0000u);
+    }
+
+    // A write of the bits in mask; v is zero outside them.
+    void store(std::uint32_t o, std::uint32_t v, std::uint32_t mask) {
+        const auto merge = [&](std::uint32_t old) { return (old & ~mask) | v; };
         switch (o) {
-        case 0x000: ppc_msg = v; break;
+        case 0x000: ppc_msg = merge(ppc_msg); break;
         case 0x004:
-            ctrl = (ctrl & ~(IY1 | IY2)) | (v & (IY1 | IY2));
+            ctrl = (ctrl & ~(mask & (IY1 | IY2))) | (v & (IY1 | IY2));
             ctrl &= ~(v & (Y1 | Y2));
             if (v & X1) {
                 const std::uint32_t request = ppc_msg;
@@ -95,16 +104,12 @@ struct Hollywood final : Device {
             update();
             schedule_send(kReplyGapNs);
             break;
-        case 0x034: irq_mask = v; interrupts_changed(); break;
+        case 0x034: irq_mask = merge(irq_mask); interrupts_changed(); break;
         default:
-            if (o < sizeof regs) regs[o / 4] = v;
-            if (verbosity > 1 && unknown_reported++ < 64) log("Hollywood: write %03x = %08x\n", o, v);
+            if (o < sizeof regs) regs[o / 4] = merge(regs[o / 4]);
+            if (verbosity > 1 && unknown_reported++ < 64) log("Hollywood: write %03x = %08x/%08x\n", o, v, mask);
             break;
         }
-    }
-    void write16(std::uint32_t o, std::uint32_t v) override {
-        const std::uint32_t w = read32(o & ~3u);
-        write32(o & ~3u, (o & 2) ? ((w & 0xFFFF0000u) | (v & 0xFFFF)) : ((w & 0xFFFF) | (v << 16)));
     }
 };
 
