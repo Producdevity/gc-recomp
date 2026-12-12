@@ -5,7 +5,8 @@
 //
 // Input comes from GCRT_INPUT (timed script) or GCRT_NAV (a plan steered by guest-RAM
 // state, recorded with GCRT_NAV_RECORD); GCRT_WATCH and GCRT_RAM_DUMP read guest RAM. See
-// nav.hpp. GCRT_SLOW_MS adds guest time per field in virtual-time runs.
+// nav.hpp. GCRT_SLOW_MS adds guest time per field in virtual-time runs; there, a run that
+// passes no field for 10 s of host time stops with the sampler's report (GCRT_SAMPLE).
 #include "gcrt/gcrt.hpp"
 #include "gcrt/devices.hpp"
 #include "gcrt/dsp.hpp"
@@ -21,6 +22,7 @@
 #include "nav.hpp"
 
 #include <chrono>
+#include <atomic>
 #include <thread>
 
 #include <cstdio>
@@ -140,7 +142,9 @@ int main(int argc, char** argv) {
     };
     static std::uint64_t start = gcrt::now_ns(), last = start;
     static std::clock_t cpu_last = std::clock();
+    static std::atomic<std::uint64_t> fields_seen{0};
     options.retrace = [seconds](std::uint32_t xfb, std::uint64_t field) {
+        fields_seen.store(field, std::memory_order_relaxed);
         gcrt::heap_monitor();
         probe.retrace((gcrt::now_ns() - boot_ns) / 1e9, field);
         // GCRT_SLOW_MS=MS (virtual time): each field costs MS more guest time, as on a
@@ -183,6 +187,21 @@ int main(int argc, char** argv) {
         std::printf("headless: done after %.1f s\n", seconds);
         std::fflush(nullptr);
         std::_Exit(0);
+    }).detach();
+    if (gcrt::virtual_time) std::thread([] {
+        std::uint64_t seen = ~0ull;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            const std::uint64_t now = fields_seen.load(std::memory_order_relaxed);
+            if (now != seen) {
+                seen = now;
+                continue;
+            }
+            std::printf("headless: no field for 10 s of host time after field %llu\n", (unsigned long long)now);
+            if (std::getenv("GCRT_SAMPLE")) gcrt::sampler_report(30);
+            std::fflush(nullptr);
+            std::_Exit(2);
+        }
     }).detach();
     if (std::getenv("GCRT_SAMPLE")) gcrt::sampler_start(1000);
     if (const char* from = std::getenv("GCRT_SAMPLE_FROM")) {

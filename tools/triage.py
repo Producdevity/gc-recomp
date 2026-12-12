@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Runs GameCube discs headless with no symbol list or configuration and reports how far each gets.
+"""Runs GameCube and Wii discs headless with no symbol list or configuration and reports how far each gets.
 
 Each disc is translated as the frontend does at first launch (gcbe, functions found in the DOL),
 then run by gc-headless-gcbe in virtual time for SECONDS of guest time.
 
 Usage: python3 -I triage.py --bin BUILD_DIR --work DIR [--seconds N] DISC...
 Writes DIR/<disc>.gcbe, .log and -saves/, prints a Markdown table and saves it as DIR/triage.md.
+A Wii disc must be RVZ or WIA: an encrypted ISO is refused at translation.
 """
 import argparse
 import os
@@ -15,6 +16,8 @@ import subprocess
 import sys
 
 BOOT = re.compile(r"^gcrt: booting (\S+),")
+WII = re.compile(r"^gcrt: Wii title \S+, (IOS\d+),")
+STALL = re.compile(r"^headless: no field for (\d+) s of host time after field (\d+)")
 FATAL = re.compile(r"^gcrt: fatal: (.*)$")
 DSP = re.compile(r"^DSP: microcode ([0-9a-f]{8}) .*: (.*)$")
 SECOND = re.compile(r"^\[([\d.]+)s\] fields (\d+) .* (\d+) copies \d+ done")
@@ -28,11 +31,15 @@ def classify(log, returncode, seconds, killed_after=None):
     """Game ID, stop reason, frames, time of the last new frame and DSP microcode from a run's output.
 
     killed_after: wall seconds after which the run was killed, if it was."""
-    game, fatal, done, dsp = "?", None, False, []
+    game, system, fatal, done, stall, dsp = "?", "GameCube", None, False, None, []
     frames, last_frame = 0, 0.0
     for line in log.splitlines():
         if m := BOOT.match(line):
             game = m.group(1)
+        elif m := WII.match(line):
+            system = "Wii " + m.group(1)
+        elif m := STALL.match(line):
+            stall = f"stalled: no field for {m.group(1)} s wall after field {m.group(2)}"
         elif m := FATAL.match(line):
             fatal = fatal or m.group(1)
         elif m := DSP.match(line):
@@ -54,6 +61,8 @@ def classify(log, returncode, seconds, killed_after=None):
             stop = "GX error: " + fatal[len("GX stream:"):].strip().split("\n")[0]
         else:
             stop = "fatal: " + fatal
+    elif stall:
+        stop = stall
     elif killed_after:
         stop = f"timeout: {killed_after:g} s wall, guest time not finished"
     elif returncode < 0:
@@ -66,7 +75,7 @@ def classify(log, returncode, seconds, killed_after=None):
         stop = "running"
     else:
         stop = f"exit {returncode}"
-    return {"game": game, "stop": stop, "frames": frames, "last_frame": last_frame,
+    return {"game": game, "system": system, "stop": stop, "frames": frames, "last_frame": last_frame,
             "dsp": "; ".join(dsp) or "not started"}
 
 
@@ -77,7 +86,7 @@ def slug(path):
 def triage(disc, args):
     name = slug(disc)
     blob = os.path.join(args.work, name + ".gcbe")
-    row = {"disc": os.path.basename(disc), "game": "?", "functions": "-", "stop": "", "frames": 0,
+    row = {"disc": os.path.basename(disc), "game": "?", "system": "?", "functions": "-", "stop": "", "frames": 0,
            "last_frame": 0.0, "dsp": "-"}
     t = subprocess.run([os.path.join(args.bin, "gcbe"), "--disc", disc, "--virtual-time", "--out", blob],
                        capture_output=True, text=True)
@@ -115,11 +124,11 @@ def main():
     args.timeout = args.timeout or args.seconds * 10 + 60
     args.bin, args.work = os.path.abspath(args.bin), os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
-    lines = ["| Disc | Game | Functions | Stop | Frames | Last new frame | DSP microcode |",
-             "|---|---|---|---|---|---|---|"]
+    lines = ["| Disc | Game | System | Functions | Stop | Frames | Last new frame | DSP microcode |",
+             "|---|---|---|---|---|---|---|---|"]
     for disc in args.discs:
         r = triage(os.path.abspath(disc), args)
-        lines.append(f"| {r['disc']} | {r['game']} | {r['functions']} | {r['stop']} | {r['frames']} | "
+        lines.append(f"| {r['disc']} | {r['game']} | {r['system']} | {r['functions']} | {r['stop']} | {r['frames']} | "
                      f"{r['last_frame']:.0f} s | {r['dsp']} |")
         print(lines[-1], file=sys.stderr)
     table = "\n".join(lines) + "\n"
