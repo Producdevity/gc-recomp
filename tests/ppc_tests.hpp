@@ -175,6 +175,17 @@ inline std::vector<Test> tests() {
     t.push_back({"quantized", {psq_l(1, 10, 0, 2, 0x10), psq_st(1, 10, 0, 3, 0x20), lwz(5, 10, 0x20), blr},
                  {{10, kData + 0x40}}, {}, {{2, 0x04040000}, {3, 0x00000207}},
                  {{Check::fpr, 1, bits(2.0)}, {Check::ps1, 1, bits(15.0)}, {Check::gpr, 5, 0x0008003C}}});
+    // CodeWarrior's int-to-float conversion (stw 0x43300000, stw x ^ 0x80000000, lfd, fsub);
+    // a store into the slot or a change to a stored register after its store is still seen (fmr
+    // keeps the last lfd from moving above the change).
+    t.push_back({"int_to_float",
+                 {addis(0, 0, 0x4330), stw(0, 1, 8), d(27, 3, 4, 0x8000), stw(4, 1, 12), lfd(1, 1, 8),
+                  addis(5, 0, -0x8000), stw(0, 1, 16), stw(5, 1, 20), lfd(2, 1, 16), fa(63, 3, 1, 2, 0, 20),
+                  stw(0, 1, 24), stw(4, 1, 28), d(38, 6, 1, 31), lfd(4, 1, 24),
+                  stw(0, 1, 32), stw(4, 1, 36), addi(4, 4, 1), fx(5, 0, 1, 72), lfd(5, 1, 32), blr},
+                 {{3, 0xFFFFFFFB}, {6, 0x66}}, {}, {},
+                 {{Check::fpr, 1, 0x433000007FFFFFFBull}, {Check::fpr, 2, 0x4330000080000000ull}, {Check::fpr, 3, bits(-5.0)},
+                  {Check::fpr, 4, 0x433000007FFFFF66ull}, {Check::fpr, 5, 0x433000007FFFFFFBull}, {Check::gpr, 4, 0x7FFFFFFC}}});
     // Jump table: bctr to one of two targets selected by r3 (table in data at r10 + 0x80).
     t.push_back({"switch", {rlwinm(0, 3, 2, 0, 29), x(4, 10, 0, 23), mtctr(4), bctr, li(5, 100), blr, li(5, 200), blr},
                  {{3, 1}, {10, kData + 0x80}}, {}, {}, {{Check::gpr, 5, 200}}});

@@ -385,6 +385,7 @@ private:
     void emit_lmw(std::uint32_t pc, Insn i, bool load);
     void emit_string(Insn i, bool load);
     void emit_fload(Insn i, Op op);
+    bool stacked_double(std::int32_t d, unsigned& hi, unsigned& lo) const;
     void emit_fstore(Insn i, Op op);
     void emit_psq(Insn i, Op op);
     void gather_append(unsigned size, const std::function<void(unsigned at)>& store, int other, int cont);
@@ -1518,7 +1519,72 @@ void Compiler::emit_string(Insn i, bool load) {
     }
 }
 
+// An lfd from a stack slot that the two latest word stores in its block filled, with both
+// stored registers unchanged since (CodeWarrior's int-to-float conversion stores
+// 0x43300000:x and loads them as a double; the Cortex-A53 cannot forward two word stores to
+// one doubleword load). Between them only pure instructions, loads, and stack stores outside
+// the slot. Scans the scheduled order; labels are positions.
+bool Compiler::stacked_double(std::int32_t d, unsigned& hi, unsigned& lo) const {
+    auto label = [this](std::size_t at) { return label_pcs_.count(f_.start + 4 * static_cast<std::uint32_t>(at)) != 0; };
+    if (label(k_)) return false;
+    bool have_hi = false, have_lo = false;
+    VSet changed;
+    for (std::size_t j = k_; j-- > 0 && k_ - j <= 24;) {
+        const Op op = ops_[j];
+        const Insn x = insns_[j];
+        unsigned size = 0;
+        switch (op) {
+        case Op::stw: case Op::stfs: size = 4; break;
+        case Op::sth: size = 2; break;
+        case Op::stb: size = 1; break;
+        case Op::stfd: size = 8; break;
+        default: break;
+        }
+        bool loads = false;
+        switch (op) {
+        case Op::lwz: case Op::lwzx: case Op::lbz: case Op::lbzx: case Op::lhz: case Op::lhzx: case Op::lha: case Op::lhax:
+        case Op::lfs: case Op::lfsx: case Op::lfd: case Op::lfdx:
+            loads = true;
+            break;
+        default: break;
+        }
+        if (size && x.ra() == 1) {
+            const std::int32_t at = x.simm();
+            if (op == Op::stw && (at == d || at == d + 4)) {
+                bool& have = at == d ? have_hi : have_lo;
+                if (!have) {
+                    if (changed.has_i(V_R + x.rs())) return false;
+                    (at == d ? hi : lo) = x.rs();
+                    have = true;
+                }
+            } else if (at < d + 8 && at + static_cast<std::int32_t>(size) > d) {
+                return false;
+            }
+        } else if (!loads && !pure(op, x)) {
+            return false;
+        }
+        changed = changed | info_[j].defs;
+        if (changed.has_i(V_R + 1)) return false;
+        if (have_hi && have_lo) return true;
+        if (label(j)) return false;
+    }
+    return false;
+}
+
 void Compiler::emit_fload(Insn i, Op op) {
+    if (op == Op::lfd) {
+        unsigned hi = 0, lo = 0;
+        if (i.ra() == 1 && stacked_double(i.simm(), hi, lo)) {
+            const unsigned h = ri(V_R + hi, kT0), l = ri(V_R + lo, kT1);
+            unsigned fd = wf(V_F + i.rd(), 31);
+            if (analyzing_) return;
+            a_.mov(kT1, l);
+            a_.logic_reg(true, 1, false, kT1, kT1, h, 0, 32);
+            a_.fmov_to_d(fd, kT1);
+            cf(V_F + i.rd(), fd);
+            return;
+        }
+    }
     bool indexed = op == Op::lfsx || op == Op::lfsux || op == Op::lfdx || op == Op::lfdux;
     bool update = op == Op::lfsu || op == Op::lfsux || op == Op::lfdu || op == Op::lfdux;
     bool single = op == Op::lfs || op == Op::lfsu || op == Op::lfsx || op == Op::lfsux;
