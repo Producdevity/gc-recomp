@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
         iso[i] = std::uint8_t(x >> 24);
     }
     // 0x100000-0x200000 stays zero; the rest compresses well.
-    for (std::size_t i = 0x200000; i < iso.size(); ++i) iso[i] = std::uint8_t("gc-recomp RVZ test "[i % 19]);
+    for (std::size_t i = 0x200000; i < iso.size(); ++i) iso[i] = std::uint8_t("gekko-recomp RVZ test "[i % 22]);
 
     std::string error;
     const std::string plain = dir + "/rvz-none.rvz", zstd = dir + "/rvz-zstd.rvz", again = dir + "/rvz-recompressed.rvz";

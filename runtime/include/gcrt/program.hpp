@@ -14,7 +14,7 @@ struct Program {
     std::uint64_t dol_hash = 0;   // FNV-1a of the DOL the code was made from
 };
 
-// The table gc_recompile compiled into this executable; defined in the game library.
+// The table gekko_recompile compiled into this executable; defined in the game library.
 Program linked_program();
 
 } // namespace gcrt

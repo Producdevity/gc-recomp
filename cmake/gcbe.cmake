@@ -110,7 +110,7 @@ if(GC_TESTS)
     add_custom_command(OUTPUT "${gcbe_fuzz}/fuzz.dol" "${gcbe_fuzz}/symbols.txt"
         COMMAND gc-gcbe-fuzz-gen "${gcbe_fuzz}/fuzz.dol" "${gcbe_fuzz}/symbols.txt" ${GCBE_FUZZ_SEED}
         DEPENDS gc-gcbe-fuzz-gen ${gcbe_root}/tests/gcbe_fuzz.hpp)
-    gc_recompile(gc_gcbe_fuzz_code DOL "${gcbe_fuzz}/fuzz.dol" SYMBOLS "${gcbe_fuzz}/symbols.txt" FILES 4)
+    gekko_recompile(gc_gcbe_fuzz_code DOL "${gcbe_fuzz}/fuzz.dol" SYMBOLS "${gcbe_fuzz}/symbols.txt" FILES 4)
     add_custom_command(OUTPUT "${gcbe_fuzz}/fuzz.gcbe"
         COMMAND gcbe --dol "${gcbe_fuzz}/fuzz.dol" --symbols "${gcbe_fuzz}/symbols.txt" --out "${gcbe_fuzz}/fuzz.gcbe"
         DEPENDS gcbe "${gcbe_fuzz}/fuzz.dol" "${gcbe_fuzz}/symbols.txt")
@@ -121,7 +121,7 @@ if(GC_TESTS)
     add_test(NAME gcbe_differential COMMAND gc-gcbe-fuzz "${gcbe_fuzz}/fuzz.gcbe" ${GCBE_FUZZ_SEED})
 
     # The same program with every function in exact mode (all registers synchronised).
-    gc_recompile(gc_gcbe_fuzz_exact DOL "${gcbe_fuzz}/fuzz.dol" SYMBOLS "${gcbe_fuzz}/symbols.txt" FILES 4 FLAGS --exact)
+    gekko_recompile(gc_gcbe_fuzz_exact DOL "${gcbe_fuzz}/fuzz.dol" SYMBOLS "${gcbe_fuzz}/symbols.txt" FILES 4 FLAGS --exact)
     add_custom_command(OUTPUT "${gcbe_fuzz}/fuzz-exact.gcbe"
         COMMAND gcbe --dol "${gcbe_fuzz}/fuzz.dol" --symbols "${gcbe_fuzz}/symbols.txt" --exact
                 --out "${gcbe_fuzz}/fuzz-exact.gcbe"

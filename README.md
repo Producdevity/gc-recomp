@@ -1,6 +1,6 @@
-# gc-recomp
+# gekko-recomp
 
-Static recompiler and runtime for GameCube games on Linux AArch64 handhelds. Shipped
+Static recompiler and runtime for GameCube and Wii games on Linux AArch64 handhelds. Shipped
 ports contain no code from the game: at first launch the frontend translates the
 executable on the player's own disc straight to AArch64 (the gcbe backend) and caches the
 result; a C path (DOL -> C -> clang at build time) is the reference for differential
@@ -10,7 +10,7 @@ testing. Both run over a model of the console's memory and hardware. Graphics go
 ## Layout
 
 ```
-recompiler/   gcrecomp: DOL -> C (decoder, emitter, image and config loading);
+recompiler/   gekko-recomp: DOL -> C (decoder, emitter, image and config loading);
               gcbe: DOL -> AArch64 code image (a64_backend, a64_translate)
 backend/      loader that maps gcbe images into the process; translation of REL modules
 runtime/      gcrt: guest memory, CPU state, OS context bridge, devices, disc images
@@ -114,7 +114,7 @@ Host (macOS or Linux, AArch64): the recompiler, runtime, tests and a headless ru
 Starlet is a submodule in `third_party/starlet`; `-DGC_STARLET_DIR=...` uses another checkout.
 
 ```sh
-git clone --recurse-submodules https://github.com/Producdevity/gc-recomp
+git clone --recurse-submodules https://github.com/Producdevity/gekko-recomp
 ```
 
 ```sh
@@ -144,9 +144,9 @@ python3 -I tools/triage.py --bin build/host --work /tmp/triage --seconds 120 gam
 The work directory gets each disc's image, log and saves, and the table as `triage.md`.
 
 Ports add this directory with `add_subdirectory`, set `GC_FRONTEND=ON` and
-`STARLET_GLES=ON`, and call `gc_recompile(target DISC game.iso SYMBOLS ... CONFIG ...)`
+`STARLET_GLES=ON`, and call `gekko_recompile(target DISC game.iso SYMBOLS ... CONFIG ...)`
 (SYMBOLS optional).
-Cross builds pass a host-built `gcrecomp` as `RECOMPILER`.
+Cross builds pass a host-built `gekko-recomp` as `RECOMPILER`.
 
 Profile-guided optimization is opt-in. Build an instrumented frontend with
 `-DGC_PROFILE_GENERATE=ON -DGC_PROFILE_RUNTIME=.../libclang_rt.profile-aarch64.a`, run it on
@@ -171,6 +171,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-gc-recomp is licensed under the GNU General Public License v3.0; see [LICENSE](LICENSE).
+gekko-recomp is licensed under the GNU General Public License v3.0; see [LICENSE](LICENSE).
 It links Starlet (GPL-3.0) and, through Starlet, the Zstandard decoder (BSD). Code that
-gc-recomp translates from a game disc remains the game's and is not covered by this license.
+gekko-recomp translates from a game disc remains the game's and is not covered by this license.

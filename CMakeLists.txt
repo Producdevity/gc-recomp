@@ -1,17 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
-project(gc_recomp C CXX ASM)
+project(gekko_recomp C CXX ASM)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
-set(GC_RECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+set(GEKKO_RECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include(cmake/Profile.cmake)
 
 # The recompiler runs on the build machine. Cross builds take a prebuilt one
-# through GC_RECOMPILER instead.
-option(GC_BUILD_RECOMPILER "Build the gcrecomp tool" ON)
+# through GEKKO_RECOMPILER instead.
+option(GC_BUILD_RECOMPILER "Build the gekko-recomp tool" ON)
 if(GC_BUILD_RECOMPILER)
-    add_executable(gcrecomp
+    add_executable(gekko-recomp
         recompiler/main.cpp
         recompiler/discover.cpp
         recompiler/emit.cpp
@@ -42,7 +42,7 @@ if(GC_FRONTEND)
     endif()
 
     # The settings menu and performance overlay (sbc-port-overlay), built in when its checkout exists.
-    set(SPO_DIR "${GC_RECOMP_ROOT}/third_party/sbc-port-overlay" CACHE PATH "sbc-port-overlay checkout")
+    set(SPO_DIR "${GEKKO_RECOMP_ROOT}/third_party/sbc-port-overlay" CACHE PATH "sbc-port-overlay checkout")
     if(EXISTS "${SPO_DIR}/CMakeLists.txt")
         set(SPO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(SPO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -55,7 +55,7 @@ if(GC_FRONTEND)
     endif()
 endif()
 
-option(GC_TESTS "Build gc-recomp tests" ${PROJECT_IS_TOP_LEVEL})
+option(GC_TESTS "Build gekko-recomp tests" ${PROJECT_IS_TOP_LEVEL})
 if(GC_TESTS)
     enable_testing()
     add_subdirectory(tests)
@@ -64,9 +64,9 @@ endif()
 # Development: a headless runner for one game's DOL.
 set(GC_GAME_DOL "" CACHE FILEPATH "DOL to recompile into gc-headless")
 set(GC_GAME_SYMBOLS "" CACHE FILEPATH "dtk symbols.txt for GC_GAME_DOL; empty: functions found in the DOL")
-set(GC_GAME_CONFIG "" CACHE FILEPATH "gcrecomp configuration for GC_GAME_DOL")
+set(GC_GAME_CONFIG "" CACHE FILEPATH "gekko-recomp configuration for GC_GAME_DOL")
 if(GC_GAME_DOL)
-    gc_recompile(gc_game DOL "${GC_GAME_DOL}" SYMBOLS "${GC_GAME_SYMBOLS}" CONFIG "${GC_GAME_CONFIG}")
+    gekko_recompile(gc_game DOL "${GC_GAME_DOL}" SYMBOLS "${GC_GAME_SYMBOLS}" CONFIG "${GC_GAME_CONFIG}")
     option(GC_GAME_WATCH "Compile store watchpoints into the headless game code" OFF)
     if(GC_GAME_WATCH)
         target_compile_definitions(gc_game PRIVATE GC_WATCH)

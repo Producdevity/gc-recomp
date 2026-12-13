@@ -1,5 +1,5 @@
 // Builds the recompiler's Program (function list, configuration, code pointers) from a DOL
-// image, a dtk symbols list and the per-game configuration. Shared by gcrecomp and the
+// image, a dtk symbols list and the per-game configuration. Shared by gekko-recomp and the
 // on-device AArch64 backend.
 #pragma once
 

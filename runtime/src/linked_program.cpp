@@ -1,4 +1,4 @@
-// Compiled into each gc_recompile library: the table its generated sources define.
+// Compiled into each gekko_recompile library: the table its generated sources define.
 #include "gcrt/program.hpp"
 
 namespace gcrt {

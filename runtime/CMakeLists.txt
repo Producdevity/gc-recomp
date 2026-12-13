@@ -1,4 +1,4 @@
-set(GC_STARLET_DIR "${GC_RECOMP_ROOT}/third_party/starlet" CACHE PATH "Starlet checkout")
+set(GC_STARLET_DIR "${GEKKO_RECOMP_ROOT}/third_party/starlet" CACHE PATH "Starlet checkout")
 # Dolphin's DSP interpreter as the audio DSP (GCRT_DSP_LLE, runtime/src/dsp_lle.hpp), from
 # Starlet's DSP replayer; needs DOLPHIN_DIR. Development builds only: the result is GPL.
 option(GC_DSP_LLE "Build Dolphin's DSP LLE into the runtime (needs DOLPHIN_DIR)" OFF)
@@ -42,11 +42,11 @@ if(GC_DSP_LLE)
     target_compile_definitions(gcrt PRIVATE GCRT_DSP_LLE)
 endif()
 
-# gc_recompile(<target> (DOL <dol> | DISC <iso>) [SYMBOLS <symbols.txt>] [CONFIG <cfg>] [FILES <n>]
-#              [RECOMPILER <path>] [FLAGS <gcrecomp flags>...])
+# gekko_recompile(<target> (DOL <dol> | DISC <iso>) [SYMBOLS <symbols.txt>] [CONFIG <cfg>] [FILES <n>]
+#              [RECOMPILER <path>] [FLAGS <gekko-recomp flags>...])
 # Recompiles a DOL at build time into a static library of C sources. Without SYMBOLS the
 # recompiler finds the functions in the DOL.
-function(gc_recompile target)
+function(gekko_recompile target)
     cmake_parse_arguments(GC "" "DOL;DISC;SYMBOLS;CONFIG;FILES;RECOMPILER" "FLAGS" ${ARGN})
     if(GC_DISC)
         set(input --disc "${GC_DISC}")
@@ -63,11 +63,11 @@ function(gc_recompile target)
         list(APPEND symbol_args --symbols "${GC_SYMBOLS}")
         list(APPEND depends "${GC_SYMBOLS}")
     endif()
-    if(NOT GC_RECOMPILER)
-        set(GC_RECOMPILER $<TARGET_FILE:gcrecomp>)
-        list(APPEND depends gcrecomp)
+    if(NOT GEKKO_RECOMPILER)
+        set(GEKKO_RECOMPILER $<TARGET_FILE:gekko-recomp>)
+        list(APPEND depends gekko-recomp)
     else()
-        list(APPEND depends "${GC_RECOMPILER}")
+        list(APPEND depends "${GEKKO_RECOMPILER}")
     endif()
     set(out "${CMAKE_CURRENT_BINARY_DIR}/${target}-generated")
     file(MAKE_DIRECTORY "${out}")
@@ -89,7 +89,7 @@ function(gc_recompile target)
     endif()
     add_custom_command(
         OUTPUT ${sources} "${out}/recomp_funcs.h"
-        COMMAND ${GC_RECOMPILER} ${input} ${symbol_args} ${config_args}
+        COMMAND ${GEKKO_RECOMPILER} ${input} ${symbol_args} ${config_args}
                 --out "${out}" --files ${GC_FILES} ${GC_FLAGS}
         DEPENDS ${depends}
         COMMENT "Recompiling ${GC_DOL}"

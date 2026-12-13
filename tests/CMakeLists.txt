@@ -39,15 +39,15 @@ add_test(NAME rvz_zstd COMMAND gc-rvz-zstd-test "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(gc-rvz-zstd rvz_tool.cpp)
 target_link_libraries(gc-rvz-zstd PRIVATE starlet_disc gc_zstd_compress)
 
-# Instruction tests: generated image -> gcrecomp -> C -> runner.
-if(TARGET gcrecomp)
+# Instruction tests: generated image -> gekko-recomp -> C -> runner.
+if(TARGET gekko-recomp)
     add_executable(gc-ppc-gen ppc_gen.cpp)
     set(ppc_dir "${CMAKE_CURRENT_BINARY_DIR}/ppc")
     file(MAKE_DIRECTORY "${ppc_dir}")
     add_custom_command(OUTPUT "${ppc_dir}/tests.dol" "${ppc_dir}/symbols.txt"
         COMMAND gc-ppc-gen "${ppc_dir}/tests.dol" "${ppc_dir}/symbols.txt"
         DEPENDS gc-ppc-gen ppc_tests.hpp)
-    gc_recompile(gc_ppc_code DOL "${ppc_dir}/tests.dol" SYMBOLS "${ppc_dir}/symbols.txt" FILES 1 FLAGS --exact)
+    gekko_recompile(gc_ppc_code DOL "${ppc_dir}/tests.dol" SYMBOLS "${ppc_dir}/symbols.txt" FILES 1 FLAGS --exact)
     add_executable(gc-ppc-tests ppc_run.cpp)
     target_link_libraries(gc-ppc-tests PRIVATE gc_ppc_code)
     add_test(NAME ppc_instructions COMMAND gc-ppc-tests)

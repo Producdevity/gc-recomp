@@ -1,6 +1,6 @@
-// gcrecomp: statically recompiles a GameCube DOL to C.
+// gekko-recomp: statically recompiles a GameCube DOL to C.
 //
-//   gcrecomp (--dol main.dol | --disc game.iso) [--symbols symbols.txt] [--config game.cfg] --out DIR
+//   gekko-recomp (--dol main.dol | --disc game.iso) [--symbols symbols.txt] [--config game.cfg] --out DIR
 //            [--files N] [--check-returns] [--exact]
 //
 // Without --symbols the functions are found in the DOL (discover.hpp).
@@ -25,7 +25,7 @@ using namespace gcr;
 namespace {
 
 [[noreturn]] void die(const std::string& message) {
-    std::fprintf(stderr, "gcrecomp: %s\n", message.c_str());
+    std::fprintf(stderr, "gekko-recomp: %s\n", message.c_str());
     std::exit(1);
 }
 
@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
         else die("unknown argument " + a);
     }
     if ((dol.empty() && disc.empty()) || out.empty())
-        die("usage: gcrecomp (--dol DOL | --disc ISO) [--symbols SYMBOLS] [--config CFG] --out DIR");
+        die("usage: gekko-recomp (--dol DOL | --disc ISO) [--symbols SYMBOLS] [--config CFG] --out DIR");
 
     std::string error;
     Image image;
