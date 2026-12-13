@@ -565,6 +565,7 @@ void prepare_programs(sg::GlesRenderer& renderer, SDL_Window* window) {
 // disc's executable by this translator, otherwise translated now with a progress bar.
 bool translated_program(SDL_Window* window, const GameInfo& game, const std::string& disc_path,
                         const std::string& cache, Program& program, std::string& error) {
+    const std::uint64_t opened = now_ns();
     std::array<std::uint8_t, 0x440> header;
     std::vector<std::uint8_t> dol;
     std::vector<gcr::ModuleFile> module_files;
@@ -582,7 +583,9 @@ bool translated_program(SDL_Window* window, const GameInfo& game, const std::str
     std::vector<std::uint8_t> module_key = gcr::module_key(module_files);
     gcbe::source_sha1(dol, module_key, sha1);
     const std::string path = cache + "/" + std::string(reinterpret_cast<const char*>(header.data()), 6) + ".gcbe";
-    if (!gcbe_cache_valid(path.c_str(), sha1, game.symbols ? 0 : GCBE_FLAG_DISCOVERED)) {
+    const bool cached = gcbe_cache_valid(path.c_str(), sha1, game.symbols ? 0 : GCBE_FLAG_DISCOVERED);
+    log("%s: translation cache %s in %.0f ms\n", game.title, cached ? "valid" : "stale", (now_ns() - opened) / 1e6);
+    if (!cached) {
         gcbe::Request request;
         if (!module_files.empty()) {
             try {
