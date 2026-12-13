@@ -33,11 +33,13 @@ struct RamReader final : sg::MemoryReader {
         if (!phys_ok(address, static_cast<std::uint32_t>(size))) return {};
         return {phys(address), size};
     }
-    // Vertex and matrix arrays: canonical bytes from the array base to the end of RAM.
+    // Vertex and matrix arrays: canonical bytes from the array base to the end of its RAM
+    // (MEM1, or a Wii's MEM2).
     sg::MemoryArrayView array_view(std::uint32_t address) override {
         const std::uint32_t physical = address & 0x3FFFFFFFu;
-        if (physical >= kRamSize) return {};
-        return {{phys(address), kRamSize - physical}, 0, false, 0};
+        if (!phys_ok(physical, 1)) return {};
+        const std::uint32_t end = physical >= kMem2Physical ? kMem2Physical + kMem2Size : kRamSize;
+        return {{phys(physical), end - physical}, 0, false, 0};
     }
     // Page write generations (ram_range_generation) for array ranges and for display lists
     // the decoder reads in place from RAM.
