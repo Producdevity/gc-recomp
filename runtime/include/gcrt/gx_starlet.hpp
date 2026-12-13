@@ -36,6 +36,8 @@ public:
 
 struct GxStats {
     std::uint64_t bytes = 0, draws = 0, display_copies = 0, texture_copies = 0, draw_dones = 0, tokens = 0;
+    // Display copies of frames that were drawn (all of them without a draw rate).
+    std::uint64_t drawn_frames = 0;
 };
 
 struct StarletOptions {
@@ -44,6 +46,11 @@ struct StarletOptions {
     // Development: decode without drawing (copies and presentation still run), to measure
     // what the draws cost the other threads.
     bool skip_draws = false;
+    // At most this many frames drawn per second; 0 draws every frame. The frames in between are
+    // decoded (interrupts, tokens and state as usual) without their draws and copies, and the last
+    // drawn frame stays on screen. Their texture copies keep the last drawn frame's result, and
+    // EFB peeks read what it left, so a game sees its render-to-texture effects one frame late.
+    unsigned draw_rate = 0;
 };
 
 // The backend to pass to gx_init. The renderer may be null.
@@ -51,5 +58,8 @@ GxBackend* starlet_backend(GxRenderer*, StarletOptions);
 const GxStats& gx_stats();
 // The XFB a display copy last wrote at this physical address: width/height/stride, or false.
 bool xfb_info(std::uint32_t address, int& width, int& height, std::size_t& stride);
+// GX thread: the XFB to show when the video interface scans out this one: itself, or with a
+// draw rate the last drawn display copy's.
+std::uint32_t shown_xfb(std::uint32_t address);
 
 } // namespace gcrt

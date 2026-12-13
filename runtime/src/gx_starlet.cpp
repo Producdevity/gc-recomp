@@ -21,6 +21,7 @@ struct Xfb {
     std::size_t stride = 0;
 };
 std::map<std::uint32_t, Xfb> xfbs;
+std::uint32_t last_drawn_xfb = 0;
 
 // GX addresses are physical; main memory already holds canonical big-endian bytes.
 struct RamReader final : sg::MemoryReader {
@@ -61,6 +62,19 @@ struct Sink final : sg::CommandSink {
     GxRenderer* renderer = nullptr;
     bool skip_draws = false;
     sg::Decoder* decoder = nullptr;
+    // Draw rate: whether the current frame draws, and when the last drawn one began.
+    std::uint64_t draw_gap_ns = 0, drawn_at = 0;
+    bool drawing = true;
+
+    // A frame ends at its display copy. The next one draws once 3/4 of the gap has passed since
+    // the last drawn frame began, so 60 frames per second draw every second one at a rate of 30,
+    // and a game slower than 40 draws every frame.
+    void end_frame() {
+        if (!draw_gap_ns) return;
+        const std::uint64_t now = now_ns();
+        drawing = now - drawn_at >= draw_gap_ns / 4 * 3;
+        if (drawing) drawn_at = now;
+    }
 
     std::map<std::uint32_t, unsigned> copy_targets;
     bool draw(const sg::State& state, const sg::Draw& d, sg::MemoryReader& memory) override {
@@ -96,7 +110,7 @@ struct Sink final : sg::CommandSink {
                 }
             }
         }
-        if (renderer && !skip_draws) renderer->draw(state, d, memory);
+        if (renderer && !skip_draws && drawing) renderer->draw(state, d, memory);
         return true;
     }
     bool invalidate_vertices() override { return true; }
@@ -136,10 +150,15 @@ struct Sink final : sg::CommandSink {
         std::uint32_t destination = (state.bp(0x4B) & 0x00FFFFFFu) << 5;
         if (command & 0x4000) {
             ++stats.display_copies;
-            sg::DisplayCopy plan = sg::plan_display_copy(state, {source, size, stride, command & 3}, clear);
-            xfbs[destination] = {plan.width, plan.height, plan.stride};
-            if (renderer) renderer->display_copy(plan, destination);
-        } else {
+            if (drawing) {
+                ++stats.drawn_frames;
+                sg::DisplayCopy plan = sg::plan_display_copy(state, {source, size, stride, command & 3}, clear);
+                xfbs[destination] = {plan.width, plan.height, plan.stride};
+                if (draw_gap_ns) last_drawn_xfb = destination;
+                if (renderer) renderer->display_copy(plan, destination);
+            }
+            end_frame();
+        } else if (drawing) {
             ++stats.texture_copies;
             // The SDK selects the Z24 pixel format just for depth copies.
             bool depth = (state.bp(0x43) & 7) == 3;
@@ -164,6 +183,7 @@ struct Backend final : GxBackend {
     Backend(GxRenderer* renderer, StarletOptions options) {
         sink.renderer = renderer;
         sink.skip_draws = options.skip_draws;
+        if (options.draw_rate) sink.draw_gap_ns = 1000000000ull / options.draw_rate;
         sg::Limits limits;
         limits.merge_primitives = options.merge_primitives;
         for (unsigned a : {0x80u, 0x81u, 0x82u, 0x83u, 0xA0u, 0xA1u, 0xA2u, 0xA3u}) limits.filtered_bp.set(a);
@@ -239,6 +259,8 @@ struct Backend final : GxBackend {
 };
 
 } // namespace
+
+std::uint32_t shown_xfb(std::uint32_t address) { return last_drawn_xfb ? last_drawn_xfb : address; }
 
 GxBackend* starlet_backend(GxRenderer* renderer, StarletOptions options) { return new Backend(renderer, options); }
 const GxStats& gx_stats() { return stats; }

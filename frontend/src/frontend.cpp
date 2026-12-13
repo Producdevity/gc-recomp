@@ -659,6 +659,7 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
     bool profile_gx = false;   // --profile-gx: sample the GX thread instead of the guest
     bool profile_gl = false;   // --profile-gl: sample Starlet's GL submission thread
     bool no_draw = false;      // --no-draw: decode GX without drawing (measurement)
+    unsigned draw_rate = game.draw_rate;
     Pads pads;
     for (int n = 4; n < argc; ++n) {
         std::string a = argv[n];
@@ -682,6 +683,8 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
             setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
         } else if (a == "--no-draw") {
             no_draw = true;
+        } else if (a == "--draw-rate") {
+            draw_rate = static_cast<unsigned>(std::atoi(value().c_str()));
         } else if (a == "--nav") {
             std::string error;
             if (!pads.nav.load(value(), error)) fatal("%s", error.c_str());
@@ -776,6 +779,8 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
     gx.efb_height = game.efb_height;
     gx.merge_primitives = true;
     gx.skip_draws = no_draw;
+    gx.draw_rate = draw_rate;
+    if (draw_rate) log("GX: at most %u frames drawn per second\n", draw_rate);
     static TimedBackend backend(starlet_backend(&adapter, gx));
     // Decoding and recording run on the GX thread (GCRT_GX_INLINE=1: on the guest thread);
     // GL calls and swaps run on Starlet's submission thread (GCRT_GL_INLINE=1: inline).
@@ -818,7 +823,7 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
     options.pads = [&pads](int port) { return pads.read(port); };
 
     struct Stats {
-        std::uint64_t wall = now_ns(), cpu = thread_cpu_ns(), gx = 0, copies = 0, fields = 0, process = process_cpu_ns();
+        std::uint64_t wall = now_ns(), cpu = thread_cpu_ns(), gx = 0, copies = 0, drawn = 0, fields = 0, process = process_cpu_ns();
         IdleTime idle = idle_time();
         std::uint64_t gl = gl_cpu_ns();
         sg::GlesStats gles;
@@ -851,8 +856,9 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
         int dw = 0, dh = 0;
         SDL_GL_GetDrawableSize(display.window, &dw, &dh);
         // Presentation follows the commands queued so far, on the renderer's thread.
-        gx_post([xfb, dw, dh] {
+        gx_post([vi_xfb = xfb, dw, dh] {
             std::uint64_t t = thread_cpu_ns();
+            const std::uint32_t xfb = shown_xfb(vi_xfb);
             int w = 0, h = 0;
             std::size_t stride = 0;
             if (xfb_info(xfb, w, h, stride)) {
@@ -896,9 +902,9 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
             const std::uint64_t gl = gl_cpu_ns();
             const sg::GlesStats r = renderer.stats();
             const double f = frames ? frames : 1.0;
-            log("perf: %.1f fps, %.1f fields/s; per frame: guest thread %.2f ms, GX %.2f ms (%s), GL thread %.2f ms, guest idle "
+            log("perf: %.1f fps (%.1f drawn), %.1f fields/s; per frame: guest thread %.2f ms, GX %.2f ms (%s), GL thread %.2f ms, guest idle "
                 "%.2f ms (%.2f while GX busy); process %.2f ms; draws %llu\n",
-                frames / secs, (field - stats.fields) / secs, frames ? guest_ms / frames : 0.0, frames ? gx_ms / frames : 0.0,
+                frames / secs, (s.drawn_frames - stats.drawn) / secs, (field - stats.fields) / secs, frames ? guest_ms / frames : 0.0, frames ? gx_ms / frames : 0.0,
                 gx_thread ? "own thread" : "guest thread", (gl - stats.gl) / 1e6 / f, frames ? idle_ms / frames : 0.0,
                 frames ? idle_gx_ms / frames : 0.0, frames ? process_ms / frames : 0.0, static_cast<unsigned long long>(s.draws));
             const auto& d = r.direct;
@@ -932,7 +938,7 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
                     (sync.late_tokens - last_sync.late_tokens) / f,
                     (sync.snapshot_peeks - last_sync.snapshot_peeks) / f, (sync.waited_peeks - last_sync.waited_peeks) / f);
             last_sync = sync;
-            stats = {now, cpu, gx_now, s.display_copies, field, process, idle, gl, r, ram_tracking_faults(), stats.start, stats.captures};
+            stats = {now, cpu, gx_now, s.display_copies, s.drawn_frames, field, process, idle, gl, r, ram_tracking_faults(), stats.start, stats.captures};
         }
         if (seconds > 0 && now - stats.start >= static_cast<std::uint64_t>(seconds * 1e9)) {
             if (profile) {
