@@ -37,6 +37,7 @@ std::uint8_t* aram_ = nullptr;
 // protection.
 std::size_t page_size = 0;
 std::size_t page_count = 0;
+std::size_t mem1_pages = 0;   // MEM1's pages come first, then a Wii's MEM2's
 std::atomic<std::uint8_t>* page_state = nullptr;
 std::atomic<std::uint64_t>* page_generation = nullptr;
 std::uint8_t* page_streak = nullptr;        // recent queries that found the page written
@@ -54,17 +55,37 @@ void lock() { while (tracking_lock.test_and_set(std::memory_order_acquire)) {} }
 void unlock() { tracking_lock.clear(std::memory_order_release); }
 std::atomic<std::uint64_t> fault_count{0};
 
+struct Region { std::uint32_t mirrors[2]; std::size_t first, pages; };
+Region regions[2];
+// Pages [first, last] of a physical range in MEM1 or MEM2; false outside them.
+bool page_range(std::uint32_t physical, std::uint32_t size, std::size_t& first, std::size_t& last) {
+    std::size_t base = 0;
+    if (physical >= kMem2Physical && regions[1].pages) {
+        physical -= kMem2Physical;
+        base = mem1_pages;
+        if (physical >= kMem2Size) return false;
+        size = std::min(size, kMem2Size - physical);
+    } else {
+        if (physical >= kRamSize) return false;
+        size = std::min(size, kRamSize - physical);
+    }
+    first = base + physical / page_size;
+    last = base + (physical + size - 1) / page_size;
+    return true;
+}
+// A run of pages within one region.
 void protect(std::size_t page, bool read_only, std::size_t pages = 1) {
-    for (std::uint32_t mirror : {0x80000000u, 0xC0000000u})
-        mprotect(gc_mem + mirror + page * page_size, pages * page_size, read_only ? PROT_READ : PROT_READ | PROT_WRITE);
+    const Region& region = page < mem1_pages ? regions[0] : regions[1];
+    for (std::uint32_t mirror : region.mirrors)
+        mprotect(gc_mem + mirror + (page - region.first) * page_size, pages * page_size, read_only ? PROT_READ : PROT_READ | PROT_WRITE);
 }
 void on_fault(int signal, siginfo_t* info, void* context) {
     const auto at = reinterpret_cast<std::uintptr_t>(info->si_addr), base = reinterpret_cast<std::uintptr_t>(gc_mem);
     if (tracking && at >= base) {
-        for (std::uint64_t mirror : {0x80000000ull, 0xC0000000ull}) {
+        for (const Region& region : regions) for (std::uint64_t mirror : region.mirrors) {
             const std::uint64_t offset = at - base;
-            if (offset < mirror || offset >= mirror + page_count * page_size) continue;
-            const std::size_t page = (offset - mirror) / page_size;
+            if (!region.pages || offset < mirror || offset >= mirror + region.pages * page_size) continue;
+            const std::size_t page = region.first + (offset - mirror) / page_size;
             lock();
             const std::uint8_t state = page_state[page].load();
             if (state == 1) {
@@ -136,7 +157,10 @@ std::uint8_t* aram() { return aram_; }
 void ram_tracking_enable() {
     if (tracking || !gc_mem) return;
     page_size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    page_count = kRamSize / page_size;
+    mem1_pages = kRamSize / page_size;
+    regions[0] = {{0x80000000u, 0xC0000000u}, 0, mem1_pages};
+    regions[1] = {{0x90000000u, 0xD0000000u}, mem1_pages, wii() ? kMem2Size / page_size : 0};
+    page_count = mem1_pages + regions[1].pages;
     page_state = new std::atomic<std::uint8_t>[page_count]();
     page_generation = new std::atomic<std::uint64_t>[page_count]();
     page_streak = new std::uint8_t[page_count]();
@@ -151,10 +175,11 @@ void ram_tracking_enable() {
 }
 
 std::uint64_t ram_range_generation(std::uint32_t physical, std::uint32_t size) {
-    if (!tracking || !size || physical >= kRamSize || size > kRamSize - physical) return 0;
+    std::size_t first = 0, last = 0;
+    if (!tracking || !size || !page_range(physical, size, first, last)) return 0;
+    if ((physical >= kMem2Physical ? kMem2Physical + kMem2Size : kRamSize) - physical < size) return 0;
     std::uint64_t newest = 0;
     bool untracked = false;
-    const std::size_t first = physical / page_size, last = (physical + size - 1) / page_size;
     lock();
     ++queries;
     std::size_t run = 0, run_pages = 0;   // contiguous pages to protect with one call
@@ -195,10 +220,10 @@ std::uint64_t ram_range_generation(std::uint32_t physical, std::uint32_t size) {
 std::uint64_t ram_tracking_faults() { return fault_count.load(std::memory_order_relaxed); }
 
 void ram_will_write(std::uint32_t physical, std::uint32_t size) {
-    if (!tracking || !size || physical >= kRamSize) return;
-    size = std::min(size, static_cast<std::uint32_t>(kRamSize - physical));
+    std::size_t first = 0, last = 0;
+    if (!tracking || !size || !page_range(physical, size, first, last)) return;
     lock();
-    for (std::size_t page = physical / page_size; page <= (physical + size - 1) / page_size; ++page)
+    for (std::size_t page = first; page <= last; ++page)
         if (page_state[page] == 1) {
             page_state[page] = 2;
             protect(page, false);

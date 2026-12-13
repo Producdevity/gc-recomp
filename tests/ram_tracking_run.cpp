@@ -1,9 +1,10 @@
-// MEM1 write generations (runtime/src/memory.cpp): queries protect pages, writes through
-// either mirror or from another thread advance them, and system calls can still write.
+// Write generations (runtime/src/memory.cpp) of MEM1 and a Wii's MEM2: queries protect pages,
+// writes through either mirror or from another thread advance them, and system calls can still write.
 #include "gcrt/runtime.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <thread>
 #include <unistd.h>
@@ -19,6 +20,7 @@ void check(bool ok, const char* what) {
 } // namespace
 
 int main() {
+    gcrt::console = gcrt::Console::Wii;
     if (!gcrt::memory_init()) return 1;
     check(gcrt::ram_range_generation(0x1000, 64) == 0, "no generation before tracking");
     gcrt::ram_tracking_enable();
@@ -42,6 +44,7 @@ int main() {
     check(gcrt::ram_range_generation(b, 64) > g3, "writes from another thread count");
 
     char path[] = "/tmp/gc-ram-tracking-XXXXXX";
+    const char pattern[] = "/tmp/gc-ram-tracking-XXXXXX";
     int fd = mkstemp(path);
     const char text[] = "bytes from a file";
     check(fd >= 0 && write(fd, text, sizeof text) == static_cast<ssize_t>(sizeof text), "temporary file");
@@ -80,6 +83,29 @@ int main() {
     check(gcrt::ram_range_generation(d, 16) != 0, "the page is tracked again later");
     gcrt::write32(0x80000000u + d, 10);
     check(gcrt::ram_tracking_faults() == before + 1, "and its writes fault again");
+
+    // MEM2 pages, through both of its mirrors and from a system call.
+    const std::uint32_t m = gcrt::kMem2Physical + 0x02000000u;
+    const std::uint64_t m1 = gcrt::ram_range_generation(m, 0x3000);
+    check(m1 != 0 && gcrt::ram_range_generation(m, 0x3000) == m1, "MEM2 ranges have a stable generation");
+    gcrt::write32(0x90000000u + (m - gcrt::kMem2Physical) + 0x1000, 5);
+    const std::uint64_t m2 = gcrt::ram_range_generation(m, 0x3000);
+    check(m2 > m1, "a write through MEM2's cached mirror counts");
+    gcrt::write32(0xD0000000u + (m - gcrt::kMem2Physical) + 0x2000, 6);
+    check(gcrt::ram_range_generation(m, 0x3000) > m2, "a write through MEM2's uncached mirror counts");
+    check(gcrt::read32(0x90000000u + (m - gcrt::kMem2Physical) + 0x2000) == 6, "MEM2 writes land");
+    const std::uint32_t n = m + 0x00100000u;
+    const std::uint64_t m3 = gcrt::ram_range_generation(n, 64);
+    std::memcpy(path, pattern, sizeof pattern);
+    fd = mkstemp(path);
+    check(fd >= 0 && write(fd, text, sizeof text) == static_cast<ssize_t>(sizeof text), "temporary file");
+    gcrt::ram_will_write(n, sizeof text);
+    check(pread(fd, gcrt::phys(n), sizeof text, 0) == static_cast<ssize_t>(sizeof text), "pread into a tracked MEM2 page");
+    check(gcrt::ram_range_generation(n, 64) > m3, "a system call write to MEM2 counts");
+    close(fd);
+    unlink(path);
+    check(gcrt::ram_range_generation(gcrt::kMem2Physical + gcrt::kMem2Size - 16, 32) == 0, "ranges past MEM2's end have none");
+    check(gcrt::ram_range_generation(gcrt::kRamSize - 16, 32) == 0, "ranges past MEM1's end have none");
 
     std::printf("%u failures\n", failures);
     return failures ? 1 : 0;

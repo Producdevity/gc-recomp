@@ -48,8 +48,12 @@ struct RamReader final : sg::MemoryReader {
     }
     SourceIdentity source_identity(const void* bytes, std::size_t size) override {
         const auto at = static_cast<const std::uint8_t*>(bytes);
-        if (at < phys(0) || at >= phys(0) + kRamSize) return {bytes, 0};
-        return {bytes, ram_range_generation(static_cast<std::uint32_t>(at - phys(0)), static_cast<std::uint32_t>(size))};
+        std::uint32_t physical = 0;
+        if (at >= phys(0) && at < phys(0) + kRamSize) physical = static_cast<std::uint32_t>(at - phys(0));
+        else if (wii() && at >= phys(kMem2Physical) && at < phys(kMem2Physical) + kMem2Size)
+            physical = kMem2Physical + static_cast<std::uint32_t>(at - phys(kMem2Physical));
+        else return {bytes, 0};
+        return {bytes, ram_range_generation(physical, static_cast<std::uint32_t>(size))};
     }
 };
 
