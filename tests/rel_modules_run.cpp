@@ -1,10 +1,13 @@
 // REL modules: two modules laid out in guest memory as OSLink leaves them, read back, turned
-// into DOL images, searched for functions and translated.
+// into DOL images, searched for functions and translated. A third, with relocations against a
+// module not linked yet, is translated once and run before and after its sites change.
 // Usage: gc-rel-modules-test WORKDIR
 #include "a64_translate.hpp"
 #include "discover.hpp"
 #include "gcbe/loader.h"
 #include "gcbe/modules.hpp"
+#include "gcrt/program.hpp"
+#include "gcrt/runtime.hpp"
 #include "image.hpp"
 
 #include <algorithm>
@@ -59,6 +62,142 @@ void header(std::uint32_t info, std::uint32_t id, std::uint32_t next, std::uint3
     put32(info + 0x34, prolog);
     put32(info + 0x38, epilog);
     put32(info + 0x3C, unresolved);
+}
+
+void put_guest32(std::uint32_t address, std::uint32_t v) {
+    std::uint8_t* p = gcrt::host(address);
+    p[0] = std::uint8_t(v >> 24);
+    p[1] = std::uint8_t(v >> 16);
+    p[2] = std::uint8_t(v >> 8);
+    p[3] = std::uint8_t(v);
+}
+
+std::uint32_t get_guest32(std::uint32_t address) {
+    const std::uint8_t* p = gcrt::host(address);
+    return std::uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+
+const std::uint8_t* guest_mem1(std::uint32_t address, std::uint32_t size) {
+    if (address < kBase || address - kBase > gcrt::kRamSize || size > gcrt::kRamSize - (address - kBase)) return nullptr;
+    return gcrt::host(address);
+}
+
+// One relocation entry: offset from the previous one, type, section, addend.
+void reloc(std::uint32_t& at, std::uint16_t offset, std::uint8_t type, std::uint8_t section) {
+    put_guest32(at, std::uint32_t(offset) << 16 | std::uint32_t(type) << 8 | section);
+    put_guest32(at + 4, 0);
+    at += 8;
+}
+
+// OSLink of module 6, as far as module 5 sees it: its sites get the callee and data addresses.
+void link_other(std::uint32_t text, std::uint32_t callee, std::uint32_t load, std::uint32_t store) {
+    put_guest32(text + 0x0C, bl(text + 0x0C, callee));
+    put_guest32(text + 0x10, 0x3C600000u | ((load + 0x8000) >> 16));   // lis r3, load@ha
+    put_guest32(text + 0x14, 0x38630000u | (load & 0xFFFF));            // addi r3, r3, load@l
+    put_guest32(text + 0x1C, 0x3CC00000u | ((store + 0x8000) >> 16));  // lis r6, store@ha
+    put_guest32(text + 0x20, 0x90860000u | (store & 0xFFFF));           // stw r4, store@l(r6)
+}
+
+void run_sites(const std::string& dir) {
+    if (!gcrt::memory_init()) {
+        check(false, "guest memory");
+        return;
+    }
+    gcrt::cpu_init(gcrt::Program{});
+    const std::uint32_t c = 0x80100000u, sections = c + 0x100, imports = c + 0x140, text = c + 0x200;
+    const std::uint32_t f = text, g = text + 0x40, h = text + 0x50, unresolved = text + 0x60, called = 0x80140000u;
+    const std::uint32_t code[] = {
+        0x7C0802A6u, 0x90010004u, 0x9421FFF0u,
+        bl(text + 0x0C, unresolved),   // site: bl into module 6
+        0x3C600000u, 0x38630000u,      // sites: lis/addi r3 of module 6's data
+        0x80830000u,                   // lwz r4, 0(r3)
+        0x3CC00000u, 0x90860000u,      // sites: lis r6 and stw r4 into module 6's data
+        0x80010014u, 0x38210010u, 0x7C0803A6u, 0x4E800020u,
+        0, 0, 0,
+        0x38A00055u, 0x3CE08014u, 0x90A70000u, 0x4E800020u,   // g: stores 0x55 at `called`
+        0x38A00066u, 0x3CE08014u, 0x90A70000u, 0x4E800020u,   // h: stores 0x66 there
+        0x4E800020u,                   // unresolved
+    };
+    for (std::uint32_t k = 0; k < sizeof code / 4; ++k) put_guest32(text + 4 * k, code[k]);
+    put_guest32(sections, 0);
+    put_guest32(sections + 4, 0);
+    put_guest32(sections + 8, text | 1);
+    put_guest32(sections + 12, sizeof code);
+    // Imports: the DOL and module 5 itself are resolved; module 6 is not linked yet.
+    std::uint32_t rel = c + 0x180;
+    put_guest32(imports, 0);
+    put_guest32(imports + 4, rel);
+    reloc(rel, 0, 203, 0);
+    put_guest32(imports + 8, 6);
+    put_guest32(imports + 12, rel);
+    reloc(rel, 0, 202, 1);
+    reloc(rel, 0x0C, 10, 0);
+    reloc(rel, 0x06, 6, 0);
+    reloc(rel, 0x04, 4, 0);
+    reloc(rel, 0x08, 6, 0);
+    reloc(rel, 0x04, 4, 0);
+    reloc(rel, 0, 203, 0);
+    put_guest32(c, 5);
+    put_guest32(c + 0x0C, 2);
+    put_guest32(c + 0x10, sections);
+    put_guest32(c + 0x1C, 3);
+    put_guest32(c + 0x28, imports);
+    put_guest32(c + 0x2C, 16);
+    gcrt::host(c + 0x30)[0] = 1;
+    gcrt::host(c + 0x32)[0] = 1;
+    put_guest32(c + 0x34, f);
+    put_guest32(c + 0x3C, unresolved);
+
+    gcbe::Module m;
+    std::string error;
+    check(gcbe::read_linked_module(guest_mem1, c, m, error), "read module 5");
+    std::vector<std::uint32_t> at;
+    for (const auto& s : m.sites) at.push_back(s.address);
+    check(at == std::vector<std::uint32_t>{text + 0x0C, text + 0x10, text + 0x14, text + 0x1C, text + 0x20} &&
+              m.sites[0].branch && !m.sites[1].branch,
+          "sites of the relocations against module 6 only");
+
+    const std::uint64_t key = gcbe::module_code_key(guest_mem1, m);
+    std::vector<std::uint8_t> dol;
+    check(gcbe::module_dol(guest_mem1, m, dol, error), "module 5 as a DOL");
+    const std::uint32_t d0 = 0x80120000u, d1 = 0x80128000u, out0 = 0x80121000u, out1 = 0x80129000u;
+    link_other(text, g, d0, out0);
+    check(gcbe::module_code_key(guest_mem1, m) == key, "linking module 6 keeps the code key");
+    std::vector<std::uint8_t> linked_dol;
+    gcbe::module_dol(guest_mem1, m, linked_dol, error);
+    check(linked_dol == dol, "linking module 6 keeps the DOL image");
+    put_guest32(text + 0x18, 0x80830004u);
+    check(gcbe::module_code_key(guest_mem1, m) != key, "a change outside the sites changes the code key");
+    put_guest32(text + 0x18, code[6]);
+
+    gcbe::Request request;
+    request.dol_bytes = dol;
+    request.out = dir + "/sites.gcbe";
+    for (const auto& s : m.sites) request.options.sites.push_back(s.address);
+    request.module_entries = {{g, true}, {h, true}, {unresolved, true}};
+    gcbe::Stats stats;
+    check(gcbe::translate_files(request, stats, [](std::size_t, std::size_t) {}, error), "translate module 5");
+    char message[256] = "";
+    gcbe_program* program = gcbe_load(request.out.c_str(), message, sizeof message);
+    check(program != nullptr, "load module 5's code");
+    if (!program) return;
+    gcrt::register_functions(gcbe_functions(program), gcbe_function_count(program));
+    check(gcrt::lookup(f) && gcrt::lookup(g) && gcrt::lookup(h), "module 5's functions callable");
+    if (!gcrt::lookup(f)) return;
+
+    put_guest32(d0, 0x11111111u);
+    put_guest32(d1, 0x22222222u);
+    auto run = [&](std::uint32_t data, std::uint32_t value, std::uint32_t out, std::uint32_t callee, const char* what) {
+        gc_ctx ctx{};
+        ctx.mem = gc_mem;
+        ctx.r[1] = 0x80130000u;
+        put_guest32(called, 0);
+        gcrt::lookup(f)(&ctx);
+        check(ctx.r[3] == data && ctx.r[4] == value && get_guest32(out) == value && get_guest32(called) == callee, what);
+    };
+    run(d0, 0x11111111u, out0, 0x55, "sites as module 6 first links");
+    link_other(text, h, d1, out1);
+    run(d1, 0x22222222u, out1, 0x66, "the same code after module 6 links elsewhere");
 }
 
 } // namespace
@@ -160,6 +299,8 @@ int main(int argc, char** argv) {
     put32(b + 0x1C, 2);
     put32(b_sections + 12, 0x01000000u);
     check(!gcbe::read_linked_module(guest, b, m, error), "section outside memory rejected");
+
+    run_sites(argv[1]);
 
     if (failures) return 1;
     std::printf("rel modules: ok\n");

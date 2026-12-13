@@ -271,6 +271,38 @@ void gc_trap(gc_ctx* c, uint32_t pc) {
 
 void gc_illegal(gc_ctx*, uint32_t pc, uint32_t word) { fatal("illegal instruction %08x at %08x", word, pc); }
 
+void gc_call_site(gc_ctx* c, uint32_t pc) {
+    const uint32_t w = gc_ld32(gc_mem, pc);
+    const uint32_t li = (w & 0x03FFFFFCu) | ((w & 0x02000000u) ? 0xFC000000u : 0);
+    if (w >> 26 != 18) fatal("module branch at %08x holds %08x", pc, w);
+    gc_call(c, (w & 2 ? 0 : pc) + li);
+}
+
+void gc_site(gc_ctx* c, uint32_t pc) {
+    uint8_t* m = gc_mem;
+    const uint32_t w = gc_ld32(m, pc), op = w >> 26, d = (w >> 21) & 31, a = (w >> 16) & 31;
+    const uint32_t simm = static_cast<uint32_t>(static_cast<int16_t>(w)), ea = (a ? c->r[a] : 0) + simm;
+    switch (op) {
+    case 14: c->r[d] = ea; return;                                              // addi
+    case 15: c->r[d] = (a ? c->r[a] : 0) + (simm << 16); return;                // addis
+    case 24: c->r[a] = c->r[d] | (w & 0xFFFF); return;                          // ori
+    case 25: c->r[a] = c->r[d] | (w << 16); return;                             // oris
+    case 32: case 33: c->r[d] = gc_ld32(m, ea); break;                         // lwz(u)
+    case 34: case 35: c->r[d] = gc_ld8(m, ea); break;                          // lbz(u)
+    case 40: case 41: c->r[d] = gc_ld16(m, ea); break;                         // lhz(u)
+    case 42: case 43: c->r[d] = static_cast<uint32_t>(static_cast<int16_t>(gc_ld16(m, ea))); break;   // lha(u)
+    case 36: case 37: gc_st32(m, ea, c->r[d]); break;                          // stw(u)
+    case 38: case 39: gc_st8(m, ea, c->r[d]); break;                           // stb(u)
+    case 44: case 45: gc_st16(m, ea, c->r[d]); break;                          // sth(u)
+    case 48: case 49: c->f[d] = c->ps1[d] = static_cast<double>(gc_u2f(gc_ld32(m, ea))); break;   // lfs(u)
+    case 50: case 51: c->f[d] = gc_u2d(gc_ld64(m, ea)); break;                 // lfd(u)
+    case 52: case 53: gc_st32(m, ea, gc_f2u(static_cast<float>(c->f[d]))); break;   // stfs(u)
+    case 54: case 55: gc_st64(m, ea, gc_d2u(c->f[d])); break;                  // stfd(u)
+    default: fatal("module site at %08x holds %08x, which gc_site does not execute", pc, w);
+    }
+    if (op & 1) c->r[a] = ea;   // the update forms
+}
+
 void gc_bad_return(uint32_t pc, uint32_t lr, uint32_t expected) {
     static unsigned reported = 0;
     if (reported++ < 20) log("gcrt: return at %08x with lr %08x, entered from %08x\n", pc, lr, expected);

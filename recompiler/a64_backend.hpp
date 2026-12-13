@@ -17,6 +17,9 @@ namespace gcbe {
 struct Options {
     bool virtual_time = false;   // count loop back-edges as guest time (GC_VIRTUAL_TIME)
     bool discovered = false;     // functions found in the DOL (GCBE_FLAG_DISCOVERED)
+    // Sorted addresses of REL module sites (gcbe::RelocSite): their current word is executed
+    // from guest memory, so the translation holds whatever a later link writes there.
+    std::vector<std::uint32_t> sites;
 };
 
 struct Stats {

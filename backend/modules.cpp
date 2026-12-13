@@ -6,6 +6,7 @@
 #include "gcrt/runtime.hpp"
 #include "gcrt/sampler.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -40,7 +41,67 @@ void fnv(std::uint64_t& h, std::uint32_t v) {
     }
 }
 
+// Relocation types (OSRel.h).
+constexpr std::uint8_t kAddr24 = 2, kAddr16 = 3, kAddr16Ha = 6, kRel24 = 10;
+constexpr std::uint8_t kNop = 201, kSection = 202, kEnd = 203;
+
+// Sites of the relocations against other modules that the import table still lists.
+void read_sites(const GuestBytes& guest, const std::uint8_t* h, const std::uint8_t* sections, std::uint32_t count,
+                Module& module) {
+    const std::uint32_t table = be32(h + 0x28), size = be32(h + 0x2C);
+    const std::uint8_t* imports = size % 8 == 0 && size <= 8 * 4096 ? guest(table, size) : nullptr;
+    if (!imports) return;
+    for (std::uint32_t i = 0; i < size; i += 8) {
+        const std::uint32_t other = be32(imports + i);
+        if (other == 0 || other == module.id) continue;
+        std::uint32_t base = 0, end = 0, pos = 0;
+        bool exec = false;
+        std::uint32_t at = be32(imports + i + 4);
+        for (const std::uint8_t* r; (r = guest(at, 8)) && r[2] != kEnd; at += 8) {
+            if (r[2] == kSection) {
+                exec = false;
+                pos = 0;
+                if (r[3] < count) {
+                    const std::uint32_t offset = be32(sections + 8 * r[3]);
+                    exec = offset & 1;
+                    base = offset & ~1u;
+                    end = base + be32(sections + 8 * r[3] + 4);
+                }
+                continue;
+            }
+            pos += std::uint32_t(r[0]) << 8 | r[1];
+            const std::uint32_t site = (base + pos) & ~3u;
+            if (r[2] == kNop || !exec || site + 4 > end) continue;
+            if (r[2] == kRel24 || r[2] == kAddr24) module.sites.push_back({site, true});
+            else if (r[2] >= kAddr16 && r[2] <= kAddr16Ha) module.sites.push_back({site, false});
+        }
+    }
+    merge_sites(module, {});
+}
+
+// An executable section's bytes with each site as site_word.
+void code_bytes(const GuestBytes& guest, const Module& module, const ModuleSection& s, std::vector<std::uint8_t>& out) {
+    const std::uint8_t* bytes = guest(s.address, s.size);
+    out.assign(bytes, bytes + s.size);
+    auto site = std::lower_bound(module.sites.begin(), module.sites.end(), s.address,
+                                 [](const RelocSite& x, std::uint32_t a) { return x.address < a; });
+    for (; site != module.sites.end() && site->address + 4 <= s.address + s.size; ++site)
+        put32(&out[site->address - s.address], site_word(*site, be32(&out[site->address - s.address])));
+}
+
 } // namespace
+
+std::uint32_t site_word(const RelocSite& site, std::uint32_t word) {
+    return site.branch ? (word & 0xFC000001u) | 2u : word & 0xFFFF0000u;
+}
+
+void merge_sites(Module& module, const std::vector<RelocSite>& extra) {
+    auto& s = module.sites;
+    s.insert(s.end(), extra.begin(), extra.end());
+    std::stable_sort(s.begin(), s.end(), [](const RelocSite& a, const RelocSite& b) { return a.address < b.address; });
+    s.erase(std::unique(s.begin(), s.end(), [](const RelocSite& a, const RelocSite& b) { return a.address == b.address; }),
+            s.end());
+}
 
 std::vector<std::uint32_t> module_list(const GuestBytes& guest) {
     std::vector<std::uint32_t> list;
@@ -91,12 +152,14 @@ bool read_linked_module(const GuestBytes& guest, std::uint32_t info, Module& mod
     module.prolog = h[0x30] ? be32(h + 0x34) : 0;
     module.epilog = h[0x31] ? be32(h + 0x38) : 0;
     module.unresolved = h[0x32] ? be32(h + 0x3C) : 0;
+    read_sites(guest, h, sections, count, module);
     return true;
 }
 
 bool module_dol(const GuestBytes& guest, const Module& module, std::vector<std::uint8_t>& dol, std::string& error) {
     dol.assign(0x100, 0);
     unsigned text = 0, data = 0;
+    std::vector<std::uint8_t> code;
     for (const auto& s : module.sections) {
         if (s.bss) {
             put32(&dol[0xD8], s.address);
@@ -109,6 +172,10 @@ bool module_dol(const GuestBytes& guest, const Module& module, std::vector<std::
         }
         const unsigned slot = s.exec ? text++ : 7 + data++;
         const std::uint8_t* bytes = guest(s.address, s.size);
+        if (s.exec) {
+            code_bytes(guest, module, s, code);
+            bytes = code.data();
+        }
         put32(&dol[slot * 4], static_cast<std::uint32_t>(dol.size()));
         put32(&dol[0x48 + slot * 4], s.address);
         put32(&dol[0x90 + slot * 4], s.size);
@@ -124,14 +191,16 @@ std::uint64_t module_code_key(const GuestBytes& guest, const Module& module) {
     fnv(h, module.prolog);
     fnv(h, module.epilog);
     fnv(h, module.unresolved);
+    for (const auto& site : module.sites) fnv(h, site.address | site.branch);
+    std::vector<std::uint8_t> code;
     for (const auto& s : module.sections) {
         fnv(h, s.address);
         fnv(h, s.size);
         fnv(h, s.exec | s.bss << 1);
         if (!s.exec) continue;
-        const std::uint8_t* bytes = guest(s.address, s.size);
-        for (std::uint32_t k = 0; k < s.size; ++k) {
-            h ^= bytes[k];
+        code_bytes(guest, module, s, code);
+        for (std::uint8_t b : code) {
+            h ^= b;
             h *= 1099511628211ull;
         }
     }
@@ -143,6 +212,8 @@ namespace {
 struct Linked {
     std::uint64_t key = 0;
     std::vector<ModuleSection> code;
+    // Every site seen: a link may drop the import table entries it has resolved.
+    std::vector<RelocSite> sites;
 };
 
 std::string cache_dir;
@@ -171,6 +242,10 @@ gcbe_program* translate_module(const Module& module, std::uint64_t key) {
         request.dol_bytes = std::move(dol);
         request.out = path;
         request.options.virtual_time = gcrt::virtual_time;
+        for (const auto& site : module.sites) request.options.sites.push_back(site.address);
+        // Reached only through sites once they are translated as such.
+        for (std::uint32_t entry : {module.epilog, module.unresolved})
+            if (entry) request.module_entries.push_back({entry, true});
         Stats stats;
         const auto start = std::chrono::steady_clock::now();
         if (!translate_files(request, stats, [](std::size_t, std::size_t) {}, error))
@@ -207,14 +282,16 @@ void sync() {
         Module module;
         std::string error;
         if (!read_linked_module(guest_ram, info, module, error)) gcrt::fatal("module at %08x: %s", info, error.c_str());
-        const std::uint64_t key = module_code_key(guest_ram, module);
         auto it = linked.find(info);
+        if (it != linked.end()) merge_sites(module, it->second.sites);
+        const std::uint64_t key = module_code_key(guest_ram, module);
         if (it != linked.end() && it->second.key == key) continue;
         if (it != linked.end()) unregister(it->second);
         gcbe_program* program = translate_module(module, key);
         gcrt::register_functions(gcbe_functions(program), gcbe_function_count(program));
         Linked& l = linked[info];
         l.key = key;
+        l.sites = module.sites;
         l.code.clear();
         for (const auto& s : module.sections)
             if (s.exec) l.code.push_back(s);

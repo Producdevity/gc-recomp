@@ -138,13 +138,14 @@ bool caller_f(int r) { return (r >= 0 && r <= 7) || (r >= 16 && r <= 27); }
 enum Import : unsigned {
     I_MEM, I_ATTN, I_STEPS, I_DEADLINE, I_MSR, I_SR, I_SAFEPOINT, I_SPIN, I_CALL, I_JUMP, I_MTMSR, I_MFSPR, I_MTSPR,
     I_MFTB, I_SC, I_RFI, I_TRAP, I_ILLEGAL, I_SETJMP, I_RESUME_SLOT, I_MTFSF, I_FCTIW, I_IO_R8, I_IO_R16, I_IO_R32,
-    I_IO_R64, I_IO_W8, I_IO_W16, I_IO_W32, I_IO_W64, I_PSQ_L, I_PSQ_ST, I_COUNT
+    I_IO_R64, I_IO_W8, I_IO_W16, I_IO_W32, I_IO_W64, I_PSQ_L, I_PSQ_ST, I_SITE, I_CALL_SITE, I_COUNT
 };
 const char* const kImportNames[I_COUNT] = {
     "gc_mem", "gc_attn", "gc_steps", "gc_step_deadline", "gc_msr", "gc_sr", "gc_safepoint", "gc_spin", "gc_call",
     "gc_jump", "gc_mtmsr", "gc_mfspr", "gc_mtspr", "gc_mftb", "gc_sc", "gc_rfi", "gc_trap", "gc_illegal",
     "gcrt_setjmp", "gc_resume_slot", "gc_mtfsf", "gc_fctiw", "gc_io_read8", "gc_io_read16", "gc_io_read32",
     "gcbe_io_read64", "gc_io_write8", "gc_io_write16", "gc_io_write32", "gc_io_write64", "gcbe_psq_l", "gcbe_psq_st",
+    "gc_site", "gc_call_site",
 };
 
 // Register convention of a function's internal entry: values passed in host registers (`in`) and
@@ -402,13 +403,15 @@ private:
     void emit_branch(std::uint32_t pc, Insn i, Op op);
     void emit_trap(std::uint32_t pc, Insn i, Op op);
     void emit_runtime_call(Import fn, std::uint32_t pc, std::uint32_t word);
+    bool site(std::uint32_t pc) const { return std::binary_search(opt_.sites.begin(), opt_.sites.end(), pc); }
+    void emit_site(std::uint32_t pc, Insn i);
 
     void branch_if(bool when_taken, unsigned bo, unsigned bi, bool decrement, int label);
     void decrement_ctr();
     void backedge(std::uint32_t pc, std::uint32_t target);
     bool is_spin_loop(std::uint32_t target, std::uint32_t branch) const;
     void guest_call(std::uint32_t pc, std::uint32_t target);
-    void guest_tail(std::uint32_t target);
+    void guest_tail(std::uint32_t target, std::uint32_t from = 0);
     void guest_return();
     void indirect_call(std::uint32_t pc, unsigned target_value);
     void emit_switch(std::uint32_t pc);
@@ -464,6 +467,8 @@ void Compiler::decode() {
         pcs_[k] = f_.start + 4 * static_cast<std::uint32_t>(k);
         insns_[k].w = p_.image->read32(pcs_[k]);
         ops_[k] = gcr::decode(insns_[k]);
+        // Not decoded further: no pass may rely on its immediate (emit_site).
+        if (ops_[k] != Op::b && site(pcs_[k])) ops_[k] = Op::invalid;
     }
     // Labels: branch targets inside the function and indirect-jump candidates (emit.cpp body()).
     for (std::size_t k = 0; k < n_; ++k) {
@@ -1230,6 +1235,23 @@ bool Compiler::fused(unsigned bi, Cond& c) const {
     if (analyzing_ || !flags_.valid || flags_.k + 1 != k_ || flags_.field != bi / 4 || bi % 4 >= 3) return false;
     c = flags_.cond[bi % 4];
     return true;
+}
+
+void Compiler::emit_site(std::uint32_t pc, Insn i) {
+    VSet uses;
+    const unsigned op = i.opcd();
+    if (i.ra()) uses.add_i(V_R + i.ra());
+    if (op == 24 || op == 25 || (op >= 36 && op <= 39) || op == 44 || op == 45) uses.add_i(V_R + i.rs());
+    if (op >= 52 && op <= 55) uses.add_f(V_F + i.rs());
+    if (analyzing_) cur().falls = false;
+    path(kFall, P_FLUSH | P_RELOAD, uses);
+    if (analyzing_) return;
+    VSet after = info_[k_ + 1].live_in;
+    flush(flush_here());
+    a_.movx(0, xc_);
+    a_.mov32(1, pc);
+    call_import(I_SITE);
+    reload(mask_ & after);
 }
 
 void Compiler::emit_runtime_call(Import fn, std::uint32_t pc, std::uint32_t word) {
@@ -2532,6 +2554,7 @@ bool Compiler::is_spin_loop(std::uint32_t target, std::uint32_t branch) const {
     if (branch - target > 12 * 4) return false;
     std::uint32_t loaded = 0, addressing = 0;
     for (std::uint32_t a = target; a <= branch; a += 4) {
+        if (site(a)) return false;
         Insn i{p_.image->read32(a)};
         Op op = gcr::decode(i);
         switch (op) {
@@ -2659,15 +2682,15 @@ void Compiler::guest_call(std::uint32_t pc, std::uint32_t target) {
         reload((abi_ & after) - s.out);
     } else {
         a_.movx(0, xc_);
-        a_.mov32(1, target);
-        call_import(I_CALL);
+        a_.mov32(1, site(pc) ? pc : target);
+        call_import(site(pc) ? I_CALL_SITE : I_CALL);
         reload(abi_ & after);
     }
 }
 
 // A tail branch whose target returns other registers than this function becomes a call
 // followed by this function's return.
-void Compiler::guest_tail(std::uint32_t target) {
+void Compiler::guest_tail(std::uint32_t target, std::uint32_t from) {
     if (analyzing_) return;
     int callee = callee_at(target);
     flush(flush_here());
@@ -2686,16 +2709,17 @@ void Compiler::guest_tail(std::uint32_t target) {
         return_after_call(s.out);
         return;
     }
+    const bool at_site = from && site(from);
     a_.movx(0, xc_);
-    a_.mov32(1, target);
+    a_.mov32(1, at_site ? from : target);
     if (out_regs_ == VSet{}) {
         epilogue();
-        load_import(kT0, I_CALL);
+        load_import(kT0, at_site ? I_CALL_SITE : I_CALL);
         a_.br(kT0);
         return;
     }
     if (leaf_) a_.ldstp(3, false, false, 3, a64::FP, a64::LR, a64::SP, -16);
-    call_import(I_CALL);
+    call_import(at_site ? I_CALL_SITE : I_CALL);
     return_after_call({});
 }
 
@@ -2808,7 +2832,7 @@ void Compiler::emit_branch(std::uint32_t pc, Insn i, Op op) {
             return;
         }
         path(kExit, P_FLUSH, {}, {}, callee_at(target));
-        guest_tail(target);
+        guest_tail(target, pc);
         return;
     }
     unsigned bo = i.bo(), bi = i.bi();
@@ -2883,6 +2907,7 @@ void Compiler::emit_insn(std::uint32_t pc, Insn i, Op op) {
     unsigned d = i.rd(), a = i.ra(), b = i.rb();
     switch (op) {
     case Op::invalid:
+        if (site(pc)) return emit_site(pc, i);
         if (!analyzing_) ++out_.invalid;
         emit_runtime_call(I_ILLEGAL, pc, i.w);
         return;

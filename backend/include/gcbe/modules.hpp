@@ -18,11 +18,21 @@ struct ModuleSection {
     bool exec = false, bss = false;
 };
 
+// An instruction that a relocation against another module rewrites: OSLink patches it when
+// that module links and restores it when it unlinks.
+struct RelocSite {
+    std::uint32_t address = 0;
+    bool branch = false;   // R_PPC_REL24 or R_PPC_ADDR24; otherwise its low half (ADDR16 forms)
+};
+
 struct Module {
     std::uint32_t info = 0;   // guest address of its OSModuleInfo
     std::uint32_t id = 0, version = 0;
     std::vector<ModuleSection> sections;   // nonempty sections, in section order
     std::uint32_t prolog = 0, epilog = 0, unresolved = 0;
+    // In executable sections, relocated against modules other than the DOL and itself, by
+    // address. Other relocation types against them are not sites: they change the code key.
+    std::vector<RelocSite> sites;
 };
 
 // __OSModuleInfoList: head and tail at 0x800030C8.
@@ -31,15 +41,24 @@ constexpr std::uint32_t kModuleList = 0x800030C8u;
 // Modules in list order. Stops at a link outside memory or after 4096 entries.
 std::vector<std::uint32_t> module_list(const GuestBytes&);
 
-// A module as OSLink leaves it: section offsets are addresses, the bss section has its buffer.
+// A module as OSLink leaves it: section offsets are addresses, the bss section has its buffer,
+// and the import table still holds the relocations against modules not linked yet.
 bool read_linked_module(const GuestBytes&, std::uint32_t info, Module&, std::string& error);
 
+// The word translated in place of a site's: a branch to address 0 (outside every module) or a
+// zero immediate. Translated code executes the site's current word (gc_site, gc_call_site).
+std::uint32_t site_word(const RelocSite&, std::uint32_t word);
+
+// Sites of `extra` missing from `module`, added in address order.
+void merge_sites(Module& module, const std::vector<RelocSite>& extra);
+
 // DOL image of the module at its linked addresses: executable sections as text, the others
-// as data, the bss section as the DOL's bss, the prolog as entry.
+// as data, the bss section as the DOL's bss, the prolog as entry. Sites hold site_word.
 bool module_dol(const GuestBytes&, const Module&, std::vector<std::uint8_t>& dol, std::string& error);
 
-// Identifies the module's code: its id, section layout and executable bytes. Data changes
-// at run time; code changes only when a later link or unlink patches its branches.
+// Identifies the module's code: its id, section layout, sites and executable bytes, with each
+// site as site_word. Data changes at run time; code changes only when a later link or unlink
+// patches it outside its sites.
 std::uint64_t module_code_key(const GuestBytes&, const Module&);
 
 // Translates linked modules into dir (created if needed) and makes their functions callable,

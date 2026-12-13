@@ -67,6 +67,7 @@ const Symbol kRuntime[] = {
     {"gc_io_write8", (const void*)&gc_io_write8}, {"gc_io_write16", (const void*)&gc_io_write16},
     {"gc_io_write32", (const void*)&gc_io_write32}, {"gc_io_write64", (const void*)&gc_io_write64},
     {"gcbe_psq_l", (const void*)&gcbe_psq_l}, {"gcbe_psq_st", (const void*)&gcbe_psq_st},
+    {"gc_site", (const void*)&gc_site}, {"gc_call_site", (const void*)&gc_call_site},
     {"gc_gp", (const void*)&gc_gp}, {"gc_gather_burst", (const void*)&gc_gather_burst},
     {"hle_Nop", (const void*)&hle_Nop}, {"hle_PSMTXConcat", (const void*)&hle_PSMTXConcat},
     {"hle_PSVECAdd", (const void*)&hle_PSVECAdd}, {"hle_PSVECSubtract", (const void*)&hle_PSVECSubtract}, {"hle_PSVECScale", (const void*)&hle_PSVECScale}, {"hle_PSVECNormalize", (const void*)&hle_PSVECNormalize}, {"hle_PSVECSquareMag", (const void*)&hle_PSVECSquareMag}, {"hle_PSVECCrossProduct", (const void*)&hle_PSVECCrossProduct},

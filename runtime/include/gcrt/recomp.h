@@ -58,6 +58,10 @@ void gc_sc(gc_ctx*);
 void gc_rfi(gc_ctx*, uint32_t pc);
 void gc_trap(gc_ctx*, uint32_t pc);
 void gc_illegal(gc_ctx*, uint32_t pc, uint32_t word);
+/* A REL module site (gcbe::RelocSite) as its word reads now: a D-form load, store or add, or
+   a branch (gc_call_site; the translated code has set LR for bl). */
+void gc_site(gc_ctx*, uint32_t pc);
+void gc_call_site(gc_ctx*, uint32_t pc);
 /* Runtime replacements of recognised SDK functions (recompiler/natives.hpp). */
 void hle_Nop(gc_ctx*);
 void hle_PSMTXConcat(gc_ctx*);
