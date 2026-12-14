@@ -3069,10 +3069,11 @@ void Compiler::emit_insn(std::uint32_t pc, Insn i, Op op) {
         emit_rotate(i, op);
         return;
     case Op::and_: case Op::andc: case Op::or_: case Op::orc: case Op::xor_: case Op::nand: case Op::nor: case Op::eqv: {
-        unsigned x = ri(V_R + d), y = ri(V_R + b);
-        unsigned r = wi(V_R + a);
+        unsigned x = ri(V_R + d), y = b == d ? x : ri(V_R + b);
+        const bool move = b == d && (op == Op::or_ || op == Op::and_);
+        unsigned r = wi(V_R + a, move ? static_cast<int>(x) : -1);
         switch (op) {
-        case Op::and_: a_.and_(r, x, y); break;
+        case Op::and_: if (x == y) { if (r != x) a_.mov(r, x); } else a_.and_(r, x, y); break;
         case Op::andc: a_.bic(r, x, y); break;
         case Op::or_: if (x == y) { if (r != x) a_.mov(r, x); } else a_.orr(r, x, y); break;
         case Op::orc: a_.orn(r, x, y); break;

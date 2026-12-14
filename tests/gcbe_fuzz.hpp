@@ -110,7 +110,8 @@ private:
         case 11: return m(23, ra, dreg(), rb, pick(32), pick(32), rc);        // rlwnm
         case 12: {
             static const W ops[] = {28, 60, 444, 412, 316, 476, 124, 284, 954, 922, 26, 24, 536, 792};
-            return x(ra, dreg(), rb, ops[pick(sizeof ops / sizeof ops[0])], rc);
+            // One source twice: mr and its and_ form.
+            return x(ra, dreg(), chance(25) ? ra : rb, ops[pick(sizeof ops / sizeof ops[0])], rc);
         }
         case 13: return x(ra, dreg(), pick(32), 824, rc);            // srawi
         case 14: {
