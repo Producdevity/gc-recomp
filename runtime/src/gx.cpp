@@ -51,7 +51,9 @@ int token_snapshot(std::uint16_t token) {
     return backend->snapshot(x0 - kRegionMargin, y0 - kRegionMargin, x1 - x0 + 1 + 2 * kRegionMargin, y1 - y0 + 1 + 2 * kRegionMargin);
 }
 std::vector<std::uint8_t> pending;
-constexpr std::size_t kFeedThreshold = 32 * 1024;
+// Small enough that the backend has nearly caught up when the guest waits for draw done
+// (NSMBW World 1-1 on an H700: 32 KB 39.5 ticks/s, 4 KB 44.9).
+constexpr std::size_t kFeedThreshold = 4 * 1024;
 // The GP read pointer: the FIFO address after the last byte the backend consumed. Queued
 // bytes carry the address after them and the read-pointer epoch they were queued in.
 std::atomic<std::uint32_t> gp_read{0};
