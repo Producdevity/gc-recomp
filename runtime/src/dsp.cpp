@@ -17,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace gcrt {
@@ -57,6 +58,9 @@ constexpr std::uint32_t kInitCodeAddress = 0x01000000;
 // The OS's audio init code (__OSInitAudioSystem, 128 bytes) mails 0x80544348 and halts.
 constexpr std::uint32_t kOsInitCodeHash = 0x0F13C74C;
 constexpr std::uint32_t kOsInitCodeSize = 0x80;
+
+// The thread that delivers mails to the model: the guest's, from its first microcode on.
+std::thread::id mail_thread;
 
 // The boot ROM's handshake, then the uploaded microcode's host model. Mails, interrupts and
 // DMA go to `out`: the CPU, or with the LLE the comparison.
@@ -137,6 +141,7 @@ struct ModelDsp {
             hash = starlet::dsp::microcode_hash(phys(iram_mmem), iram_length);
         }
         recorder.microcode(hash, iram_mmem, iram_length, static_cast<std::uint16_t>(init_vector));
+        mail_thread = std::this_thread::get_id();
         ucode = starlet::dsp::create_microcode(hash, *out, model_options());
         log("DSP: microcode %08x (%u bytes at %08x, entry %04x): %s\n", hash, iram_length, iram_mmem, init_vector,
             ucode ? ucode->name() : "no model");
@@ -383,6 +388,12 @@ DspInterface dsp;
 
 struct Api final : starlet::dsp::Host {
     void send_mail(std::uint32_t mail, bool interrupt) override {
+        if (std::this_thread::get_id() != mail_thread && mail_thread != std::thread::id()) {
+            // A render thread's mail (later JASystem, Wii AX): the mailbox is the guest's.
+            schedule_at(now_ns(), [this, mail, interrupt] { send_mail(mail, interrupt); });
+            wake_guest();
+            return;
+        }
         recorder.mail_out(mail, interrupt);
         dsp.send(mail, interrupt);
     }
