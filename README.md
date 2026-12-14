@@ -123,7 +123,9 @@ cmake --build build/host && ctest --test-dir build/host
 ```
 
 `-DGC_NATIVES_DOL=main.dol`, with Luigi's Mansion's (GLME01) executable, adds the test that
-compares those replacements with the translated functions they replace.
+compares those replacements with the translated functions they replace. `-DGC_NATIVES_SMS_DOL`
+(Super Mario Sunshine, GMSE01) and `-DGC_NATIVES_WII_DOL` (New Super Mario Bros. Wii, SMNE01
+rev 2) add the replacements taken from those games.
 
 `-DGC_GAME_DOL=main.dol -DGC_GAME_SYMBOLS=symbols.txt -DGC_GAME_CONFIG=game.cfg` (symbols
 optional) adds `gc-headless DISC [SECONDS]`, which runs a game without video or audio

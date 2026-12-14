@@ -55,6 +55,18 @@ double lfs(std::uint32_t ea) { return static_cast<double>(gc_u2f(gcrt::read32(ea
 float32x2_t load2(const std::uint8_t* p) { return vreinterpret_f32_u8(vrev32_u8(vld1_u8(p))); }
 void store2(std::uint8_t* p, float32x2_t v) { vst1_u8(p, vrev32_u8(vreinterpret_u8_f32(v))); }
 
+// Guest singles and words for the reverb, through the guest address map in program order.
+float ldf(std::uint32_t ea) { return gc_u2f(gc_ld32(gc_mem, ea)); }
+void stf(std::uint32_t ea, float v) { gc_st32(gc_mem, ea, gc_f2u(v)); }
+std::uint32_t ldw(std::uint32_t ea) { return gc_ld32(gc_mem, ea); }
+void stw(std::uint32_t ea, std::uint32_t v) { gc_st32(gc_mem, ea, v); }
+// fctiwz as the backend issues it: truncation that saturates, NaN to 0x80000000.
+std::uint32_t fctiwz(float v) {
+    if (std::isnan(v) || v < -2147483648.0f) return 0x80000000u;
+    if (v >= 2147483648.0f) return 0x7FFFFFFFu;
+    return static_cast<std::uint32_t>(static_cast<std::int32_t>(v));
+}
+
 // MSL's sinf and cosf as Super Mario Sunshine compiles them (trigf.c): each single-precision
 // operation rounds to single and each fused multiply-add is a double fma rounded to single, in
 // the compiled order. Callers observe f1 and the LR save word only.
@@ -438,6 +450,147 @@ void hle_FindEntryByKey(gc_ctx* c) {
     }
     c->r[3] = found;
     c->r[4] = base;
+}
+
+
+// AXFX's high-quality reverb callback (recompiler/natives.hpp), bufferUpdate = r3 (the
+// L, R, S sample pointers), state = r4. Every guest load and store is issued in the guest's
+// order, so buffers may alias each other and the state. Its stack frame is kept on the host:
+// only the bus-input pointers, which it reads uninitialised when the bus appears mid-call,
+// come from there. Single-precision operations on singles round as the backend's double
+// operations rounded to single do.
+void hle_ReverbHiExp(gc_ctx* c) {
+    const std::uint32_t upd = c->r[3], rv = c->r[4], sp = c->r[1] - 112, r2 = c->r[2];
+    stw(c->r[1] + 4, c->lr);
+    if (const std::uint32_t flag = ldw(rv + 268)) {
+        stw(rv + 268, flag & ~2u);
+        return;
+    }
+    const std::uint32_t bus_in = ldw(rv + 312);
+    std::uint32_t r6 = ldw(upd), r5 = ldw(upd + 4), r3 = upd;
+    std::uint32_t aux[3] = {r6, r5, ldw(upd + 8)};
+    std::uint32_t in[3] = {ldw(sp + 8), ldw(sp + 12), ldw(sp + 16)};
+    if (bus_in) {
+        in[0] = r5 = ldw(bus_in);
+        in[1] = r3 = ldw(bus_in + 4);
+        in[2] = ldw(bus_in + 8);
+    }
+    if (const std::uint32_t bus_out = ldw(rv + 316)) {
+        r3 = ldw(bus_out);
+        r5 = ldw(bus_out + 4);
+        r6 = ldw(bus_out + 8);
+    }
+    const float k0 = ldf(r2 - 20800), f1 = ldf(rv + 264), k1 = ldf(r2 - 20796), g308 = ldf(rv + 308);
+    const float f4 = k0 - f1, k2 = ldf(r2 - 20792), g300 = ldf(rv + 300), f5 = k1 * g308, f3 = ldf(rv + 248);
+    const float f6 = k2 * g300;
+    const double magic = gc_u2d(static_cast<std::uint64_t>(ldw(r2 - 20784)) << 32 | ldw(r2 - 20780));
+    for (unsigned sample = 0; sample < 96; ++sample) {
+        float out[3];
+        for (unsigned ch = 0; ch < 3; ++ch) {
+            const std::uint32_t r9 = rv + 4 * ch, r10 = rv + 12 * ch, r11 = rv + 8 * ch;
+            std::uint32_t x;
+            if (ldw(rv + 312)) {
+                const std::uint32_t a = ldw(in[ch]);
+                in[ch] += 4;
+                x = ldw(aux[ch]) + a;
+            } else {
+                x = ldw(aux[ch]);
+            }
+            const float f11 = static_cast<float>(gc_u2d(0x4330000000000000ull | (x ^ 0x80000000u)) - magic);
+            const std::uint32_t i0 = ldw(rv + 12) << 2, i1 = ldw(rv + 16) << 2, i2 = ldw(rv + 20) << 2;
+            const std::uint32_t early = ldw(r9);
+            const float c32 = ldf(rv + 32), e0 = ldf(early + i0), c36 = ldf(rv + 36), e1 = ldf(early + i1);
+            const float p0 = c32 * e0, c40 = ldf(rv + 40), e2 = ldf(early + i2), p1 = c36 * e1;
+            stf(early + i2, f11);
+            const float p2 = c40 * e2;
+            float f2 = p0 + p1;
+            const std::uint32_t predelay = ldw(rv + 60);
+            f2 = p2 + f2;
+            float f9 = f11;
+            if (predelay) {
+                const std::uint32_t at = ldw(rv + 56) << 2, buffer = ldw(r9 + 44);
+                f9 = ldf(buffer + at);
+                stf(buffer + at, f11);
+            }
+            float f10 = 0;
+            for (unsigned comb = 0; comb < 3; ++comb) {
+                const std::uint32_t at = ldw(rv + 104 + 4 * comb) << 2, buffer = ldw(r10 + 68 + 4 * comb);
+                const float gain = ldf(rv + 140 + 4 * comb), v = ldf(buffer + at);
+                if (comb == 0) f10 = ldf(r2 - 20804);
+                const float fed = v * gain;
+                f10 = f10 + v;
+                stf(buffer + at, f9 + fed);
+            }
+            std::uint32_t at = ldw(rv + 176) << 2, buffer = ldw(r11 + 152);
+            const float a0 = ldf(buffer + at);
+            float f7 = a0 * f3;
+            f7 = f10 + f7;
+            stf(buffer + at, f7);
+            f7 = f7 * f3;
+            at = ldw(rv + 180) << 2;
+            buffer = ldw(r11 + 156);
+            float f8 = a0 - f7;
+            const float a1 = ldf(buffer + at);
+            f7 = a1 * f3;
+            f7 = f8 + f7;
+            stf(buffer + at, f7);
+            f8 = f7 * f3;
+            const float lp = ldf(r9 + 252);
+            f8 = a1 - f8;
+            f7 = f1 * lp;
+            f8 = f4 * f8;
+            f9 = f8 + f7;
+            stf(r9 + 252, f9);
+            at = ldw(r9 + 212) << 2;
+            buffer = ldw(r9 + 200);
+            const float a2 = ldf(buffer + at);
+            f7 = a2 * f3;
+            f7 = f9 + f7;
+            stf(buffer + at, f7);
+            f7 = f7 * f3;
+            const std::uint32_t next = ldw(r9 + 212) + 1;
+            stw(r9 + 212, next);
+            f7 = a2 - f7;
+            if (!(next < ldw(r9 + 224))) stw(r9 + 212, 0);
+            f7 = f7 * f5;
+            out[ch] = f7 + f2;
+        }
+        const float l = out[0], r = out[1], s = out[2];
+        const std::uint32_t lp = aux[0], rp = aux[1], sp_ = aux[2];
+        aux[0] += 4;
+        aux[2] += 4;
+        aux[1] += 4;
+        const float ol = l + (r + s) * f6, orr = r + (l + s) * f6, os = s + (l + r) * f6;
+        stw(lp, fctiwz(ol * ldf(rv + 320)));
+        stw(rp, fctiwz(orr * ldf(rv + 320)));
+        stw(sp_, fctiwz(os * ldf(rv + 320)));
+        if (ldw(rv + 316)) {
+            stw(r3, fctiwz(ol * ldf(rv + 324)));
+            r3 += 4;
+            stw(r5, fctiwz(orr * ldf(rv + 324)));
+            r5 += 4;
+            stw(r6, fctiwz(os * ldf(rv + 324)));
+            r6 += 4;
+        }
+        const auto step = [](std::uint32_t counter, std::uint32_t limit_at) {
+            const std::uint32_t next = ldw(counter) + 1;
+            stw(counter, next);
+            if (!(next < ldw(limit_at))) stw(counter, 0);
+        };
+        step(rv + 12, rv + 24);
+        step(rv + 16, rv + 24);
+        step(rv + 20, rv + 24);
+        if (const std::uint32_t length = ldw(rv + 60)) {
+            const std::uint32_t next = ldw(rv + 56) + 1;
+            stw(rv + 56, next);
+            if (!(next < length)) stw(rv + 56, 0);
+        }
+        step(rv + 104, rv + 116);
+        step(rv + 108, rv + 120);
+        step(rv + 112, rv + 124);
+        step(rv + 176, rv + 184);
+        step(rv + 180, rv + 188);
+    }
 }
 
 } // extern "C"

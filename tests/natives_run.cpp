@@ -145,6 +145,42 @@ void entry_case(gc_ctx& g, unsigned run) {
     for (std::uint32_t k = 0; k < 32; ++k) gcrt::write32(kObjects + 0x10 * k + 0x808, rng() % 8);
     g.r[3] = key;
 }
+// ReverbHiExp's world: bufferUpdate {L, R, S} of 96 samples each, the bus input and output
+// blocks it may name, and the state's 24 delay lines of 64 singles, which some runs overlap.
+void reverb_case(gc_ctx& g, unsigned run) {
+    constexpr std::uint32_t kUpdate = 0x80300000u, kBusIn = 0x80300010u, kBusOut = 0x80300020u,
+                            kSamples = 0x80300100u, kState = 0x80301000u, kLines = 0x80302000u;
+    for (std::uint32_t k = 0; k < 9 * 96; ++k)
+        gcrt::write32(kSamples + 4 * k, run % 3 == 0 ? rng() : static_cast<std::uint32_t>(static_cast<std::int32_t>(rng() % 65536) - 32768));
+    for (std::uint32_t k = 0; k < 3; ++k) {
+        gcrt::write32(kUpdate + 4 * k, kSamples + k * 0x180);
+        gcrt::write32(kBusIn + 4 * k, kSamples + (3 + k) * 0x180);
+        gcrt::write32(kBusOut + 4 * k, kSamples + (6 + k) * 0x180);
+    }
+    fill(kState, 84);
+    fill(kLines, 25 * 64);
+    const std::uint32_t lines[] = {0, 4, 8, 44, 48, 52, 68, 72, 76, 80, 84, 88, 92, 96, 100, 152, 156, 160, 164, 168, 172, 200, 204, 208};
+    const bool overlap = run % 5 == 0;
+    for (unsigned k = 0; k < 24; ++k)
+        gcrt::write32(kState + lines[k], kLines + (overlap ? (rng() % 24) * 0x100 + (rng() % 4) * 4 : k * 0x100));
+    const auto limit = [] { return rng() % 8 ? 1 + rng() % 64 : rng() % 2; };
+    for (std::uint32_t at : {24u, 116u, 120u, 124u, 184u, 188u, 224u, 228u, 232u}) gcrt::write32(kState + at, limit());
+    gcrt::write32(kState + 60, run % 4 ? limit() : 0);
+    for (std::uint32_t at : {12u, 16u, 20u, 56u, 104u, 108u, 112u, 176u, 180u, 212u, 216u, 220u}) gcrt::write32(kState + at, rng() % 64);
+    gcrt::write32(kState + 268, run % 11 == 0 ? rng() : 0);
+    gcrt::write32(kState + 312, run % 2 ? kBusIn : 0);
+    gcrt::write32(kState + 316, run % 3 == 1 ? kBusOut : 0);
+    put_float(kSda2 - 20804, run % 7 ? 0.0f : pick_float());
+    put_float(kSda2 - 20800, run % 2 ? 1.0f : pick_float());
+    put_float(kSda2 - 20796, pick_float());
+    put_float(kSda2 - 20792, pick_float());
+    gcrt::write32(kSda2 - 20784, 0x43300000u);
+    gcrt::write32(kSda2 - 20780, run % 13 ? 0x80000000u : rng());
+    g.lr = 0x80001234u;
+    g.r[3] = kUpdate;
+    g.r[4] = kState;
+    for (unsigned k = 13; k < 32; ++k) g.r[k] = rng();
+}
 } // namespace
 
 extern "C" {
@@ -164,6 +200,7 @@ void hle_NameParamGet(gc_ctx*);
 void hle_FindEntryByKey(gc_ctx*);
 void hle_sinf(gc_ctx*);
 void hle_cosf(gc_ctx*);
+void hle_ReverbHiExp(gc_ctx*);
 }
 
 namespace {
@@ -222,7 +259,7 @@ int main() {
         {"PSVECCrossProduct", hle_PSVECCrossProduct}, {"PSVECMag", hle_PSVECMag}, {"WriteMTXPS4x3", hle_WriteMTXPS4x3},
         {"WriteMTXPS3x3from3x4", hle_WriteMTXPS3x3from3x4}, {"VecNormalizeSafe", hle_VecNormalizeSafe},
         {"NameHashFind", hle_NameHashFind}, {"NameParamGet", hle_NameParamGet}, {"FindEntryByKey", hle_FindEntryByKey},
-        {"sinf", hle_sinf}, {"cosf", hle_cosf}};
+        {"sinf", hle_sinf}, {"cosf", hle_cosf}, {"ReverbHiExp", hle_ReverbHiExp}};
 #ifdef GCBE_NATIVES_SMS_DOL
     if (!load_sunshine_data()) {
         std::fprintf(stderr, "cannot read %s\n", GCBE_NATIVES_SMS_DOL);
@@ -232,9 +269,14 @@ int main() {
 #else
     const bool sunshine = false;
 #endif
+#ifdef GCBE_NATIVES_WII
+    const bool wii = true;
+#else
+    const bool wii = false;
+#endif
     unsigned total_failures = 0;
     for (const auto& n : gcr::natives()) {
-        if (!n.address || n.support || (n.sunshine && !sunshine)) continue;
+        if (!n.address || n.support || (n.sunshine && !sunshine) || (n.wii && !wii)) continue;
         const std::uint32_t address = n.address;
         auto it = impl.find(n.name);
         if (it == impl.end()) {
@@ -247,6 +289,7 @@ int main() {
         const bool writer = name.rfind("WriteMTXPS", 0) == 0;
         const bool entries = name == "FindEntryByKey";
         const bool trig = name == "sinf" || name == "cosf";
+        const bool reverb = name == "ReverbHiExp";
         unsigned failures = 0;
         const unsigned runs = 20000;
         for (unsigned r = 0; r < runs; ++r) {
@@ -262,6 +305,8 @@ int main() {
                 guest.f[1] = guest.ps1[1] = pick_angle(r);
             } else if (entries) {
                 entry_case(guest, r);
+            } else if (reverb) {
+                reverb_case(guest, r);
             } else if (lookup) {
                 lookup_case(guest, r);
                 if (name == "NameParamGet") {
@@ -312,7 +357,11 @@ int main() {
             it->second(&native);
             const bool fifo_same = fifo_translated.fill == gc_gp.fill &&
                                    same_words(fifo_translated.bytes, gc_gp.bytes, (gc_gp.fill + 3) & ~3u);
-            const bool same = trig ? same_double(guest.f[1], native.f[1]) && same_double(guest.ps1[1], native.ps1[1]) &&
+            // The aux callbacks' callers observe memory and the saved registers.
+            bool saved_same = guest.r[1] == native.r[1];
+            for (unsigned k = 13; k < 32; ++k) saved_same = saved_same && guest.r[k] == native.r[k];
+            const bool same = reverb ? saved_same && same_words(translated, gcrt::host(kArea), kAreaSize)
+                            : trig ? same_double(guest.f[1], native.f[1]) && same_double(guest.ps1[1], native.ps1[1]) &&
                                          lr_translated == native.lr && gcrt::read32(kStack + 4) == native.lr &&
                                          same_words(translated, gcrt::host(kArea), kAreaSize)
                                    : same_words(translated, gcrt::host(kArea), kAreaSize) && fifo_same &&

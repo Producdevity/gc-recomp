@@ -38,6 +38,8 @@ struct Native {
     bool branches = false;
     // Not replaced: the empty function its bl at this word offset calls becomes hle_<name>.
     std::uint32_t hook = 0;
+    // The address is in New Super Mario Bros. Wii (SMNE01 rev 2) instead, whose main.dol the test reads.
+    bool wii = false;
 };
 inline const std::vector<Native>& natives() {
     static const std::vector<Native> table = {
@@ -109,6 +111,13 @@ inline const std::vector<Native>& natives() {
         // The Wii SDK's, from New Super Mario Bros. Wii.
         {"OSNotifyLink", 186, 0x4092729fd98ffae9ull, 0, {}, false, false, true, false, true, 176},
         {"OSNotifyUnlink", 117, 0xbe02d31c39783666ull, 0, {}, false, false, true, false, true, 30},
+        // AXFX's high-quality reverb callback (bufferUpdate = r3, state = r4), 3 channels by 96
+        // samples: early reflections, pre-delay, 3 combs, 2 all-passes, low-pass, all-pass,
+        // crosstalk. Its register saves go through _savegpr_25 and _restgpr_25.
+        {"ReverbHiExp", 329, 0xd304bc91c2f7da89ull, 0x801A3880u,
+         {{"savegpr_25", 0x1394EC}, {"restgpr_25", 0x139538}}, false, false, false, false, true, 0, true},
+        {"savegpr_25", 8, 0x54517949c4d7c430ull, 0x802DCD6Cu, {}, true, false, false, false, false, 0, true},
+        {"restgpr_25", 8, 0x42d481c008333620ull, 0x802DCDB8u, {}, true, false, false, false, false, 0, true},
     };
     return table;
 }
