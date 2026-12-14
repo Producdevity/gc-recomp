@@ -12,7 +12,8 @@ namespace gcrt {
 // Called on the guest thread when a display interrupt fires: physical address of the
 // top-field framebuffer, and a running field count.
 using RetraceHook = std::function<void(std::uint32_t framebuffer, std::uint64_t field)>;
-void vi_init(RetraceHook);
+// retrace_wait: the game's retrace wait site, or 0 (see vi.cpp).
+void vi_init(RetraceHook, std::uint32_t retrace_wait = 0);
 std::uint32_t vi_framebuffer();
 bool vi_enabled();
 

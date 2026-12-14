@@ -24,6 +24,9 @@ struct GameInfo {
     // At most this many frames drawn per second, game logic at its own rate; 0 draws all
     // (StarletOptions::draw_rate). --draw-rate N overrides it.
     unsigned draw_rate = 0;
+    // BootOptions::retrace_wait: a late frame costs its overrun, not a whole field.
+    // GCRT_VI=lock turns it off.
+    std::uint32_t retrace_wait = 0;
 };
 
 // Command line:

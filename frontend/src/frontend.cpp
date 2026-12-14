@@ -817,6 +817,7 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
     options.disc = disc;
     options.program = program;
     options.saves = saves;
+    options.retrace_wait = game.retrace_wait;
     options.gx = &backend;
     options.gx_thread = gx_thread;
     options.audio = [](const std::int16_t* s, std::size_t frames, unsigned rate) { audio.push(s, frames, rate); };

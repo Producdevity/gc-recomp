@@ -17,6 +17,9 @@ struct BootOptions {
     GxBackend* gx = nullptr;
     bool gx_thread = false;   // run the GX backend on its own thread
     RetraceHook retrace;
+    // The return address in the frame where the engine sleeps for the retrace (an OSSleepThread
+    // caller's caller); nonzero lets the retrace slip behind a late frame (vi.cpp).
+    std::uint32_t retrace_wait = 0;
     PadSource pads;
     // Wii Remotes; empty: remote 1 from pad port 1 by remote_from_pad, held as GCRT_REMOTE says
     // (upright, or sideways).

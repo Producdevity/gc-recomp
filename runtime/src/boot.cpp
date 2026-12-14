@@ -138,7 +138,7 @@ bool boot(const BootOptions& options, std::string& error) {
         if (!wii_boot(disc, options.saves, std::move(remotes), error)) return false;
     }
 
-    vi_init(options.retrace);
+    vi_init(options.retrace, options.retrace_wait);
     si_init(options.pads);
     exi_init(options.saves, static_cast<char>(disc[3]));
     dsp_init(options.audio);

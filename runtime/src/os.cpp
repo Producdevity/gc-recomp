@@ -19,6 +19,7 @@
 //    set by hand) starts a fiber at its lr instead. Such a fiber is freed once no resume
 //    point refers to it.
 #include "gcrt/gx.hpp"
+#include "gcrt/os_thread.hpp"
 #include "gcrt/runtime.hpp"
 
 #include <algorithm>
@@ -339,27 +340,23 @@ IdleTime idle_time() { return {idle_total_ns.load(), idle_gx_ns.load()}; }
 
 namespace {
 // Development (GCRT_IDLE_WHY=1): idle time by what the guest's threads wait in, logged every
-// 10 s. Dolphin OS lists its threads from 0x800000DC through each OSThread's active link
-// (0x2FC); a waiting thread (state 0x2C8 == 4) is keyed by its priority (0x2D0), wait queue
-// (0x2DC) and the return addresses on its saved stack (r1 at 0x04 of its context).
-bool in_ram(std::uint32_t a) { return a >= 0x80000000u && a < 0x81800000u; }
+// 10 s; a waiting thread is keyed by its priority, wait queue and the return addresses on its
+// saved stack.
 std::string waiting_threads() {
+    namespace ot = os_thread;
     std::string key;
     char text[48];
-    std::uint32_t t = read32(0x800000DCu);
-    for (int n = 0; in_ram(t) && n < 32; ++n, t = read32(t + 0x2FC)) {
-        if (read16(t + 0x2C8) != 4) continue;
-        std::snprintf(text, sizeof text, "[p%d q%08x", static_cast<int>(read32(t + 0x2D0)), read32(t + 0x2DC));
+    ot::each_waiting([&](std::uint32_t t) {
+        std::snprintf(text, sizeof text, "[p%d q%08x", static_cast<int>(read32(t + ot::kPriority)), read32(t + ot::kQueue));
         key += text;
-        std::uint32_t sp = read32(t + 4);
-        for (int depth = 0; depth < 4 && in_ram(sp); ++depth) {
-            sp = read32(sp);
-            if (!in_ram(sp)) break;
-            std::snprintf(text, sizeof text, " %08x", read32(sp + 4));
+        for (int depth = 1; depth <= 4; ++depth) {
+            const std::uint32_t lr = ot::return_address(t, depth);
+            if (!lr) break;
+            std::snprintf(text, sizeof text, " %08x", lr);
             key += text;
         }
         key += "]";
-    }
+    });
     return key;
 }
 void account_idle(const std::string& key, std::uint64_t ns) {

@@ -1,8 +1,17 @@
 // Video interface: beam position, display interrupts and the framebuffer registers.
 // The beam runs on the host clock: 525 lines per 1/29.97 s (NTSC) or 625 per 1/25 s (PAL);
 // each enabled display interrupt fires when the beam reaches its line.
+// With a retrace wait site (the return address in the frame where the engine sleeps for the
+// retrace; the port's, or GCRT_VI_WAIT=hex) the retrace slips: an interrupt that falls due while
+// no guest thread sleeps there is held until one does, at most one field, and the beam moves
+// on by the delay. A frame that overruns then costs the overrun instead of a whole field, as on a
+// console that is merely slow. GCRT_VI=lock, and virtual time, keep the beam on the host clock.
 #include "gcrt/devices.hpp"
+#include "gcrt/os_thread.hpp"
 #include "gcrt/runtime.hpp"
+
+#include <cstdlib>
+#include <cstring>
 
 namespace gcrt {
 namespace {
@@ -14,6 +23,12 @@ struct VideoInterface final : Device {
     std::uint32_t last_line = 0;
     std::uint64_t fields = 0;
     RetraceHook hook;
+    std::uint32_t wait_site = 0;   // nonzero: slip
+    bool held = false;
+    // seen_waiting: when a due retrace last found the guest at wait_site. Retraces are held
+    // only within two frames of it, so a screen that waits elsewhere stays on the clock.
+    std::uint64_t held_at = 0, seen_waiting = 0;
+    static constexpr std::uint64_t kPollNs = 250000;
 
     const char* name() const override { return "VI"; }
     bool pal() const { return ((regs[1] >> 8) & 3) == 1; }
@@ -59,6 +74,10 @@ struct VideoInterface final : Device {
     void arm() {
         if (next) cancel(next);
         next = 0;
+        if (held) {
+            next = schedule_in(kPollNs, [this] { fire(); });
+            return;
+        }
         std::uint64_t now = now_ns(), best = ~0ull;
         for (int n = 0; n < 4; ++n) {
             std::uint16_t hi = regs[0x18 + n * 2];
@@ -74,9 +93,48 @@ struct VideoInterface final : Device {
         next = schedule_at(best, [this] { fire(); });
     }
 
+    // A guest thread sleeps with wait_site two frames up from its saved stack pointer
+    // (OSSleepThread's caller). Runs as a scheduled event, on the guest thread.
+    bool engine_waiting() const {
+        bool found = false;
+        os_thread::each_waiting([&](std::uint32_t t) { found = found || os_thread::return_address(t, 2) == wait_site; });
+        return found;
+    }
+
+    bool due(std::uint32_t line) const {
+        for (int n = 0; n < 4; ++n) {
+            std::uint16_t hi = regs[0x18 + n * 2];
+            if (!(hi & 0x1000)) continue;
+            std::uint32_t vct = hi & 0x3FF;
+            if (last_line <= line ? (vct > last_line && vct <= line) : (vct > last_line || vct <= line)) return true;
+            if (vct == line) return true;
+        }
+        return false;
+    }
+
     void fire() {
         next = 0;
-        std::uint32_t line = current_line(now_ns());
+        const std::uint64_t now = now_ns();
+        if (held) {
+            const bool waiting = engine_waiting();
+            if (!waiting && now - held_at < frame_ns() / 2) {
+                next = schedule_at(now + kPollNs, [this] { fire(); });
+                return;
+            }
+            held = false;
+            epoch += now - held_at;
+            if (waiting) seen_waiting = now;
+        } else if (wait_site && due(current_line(now))) {
+            if (engine_waiting()) {
+                seen_waiting = now;
+            } else if (now - seen_waiting < 2 * frame_ns()) {
+                held = true;
+                held_at = now;
+                next = schedule_at(now + kPollNs, [this] { fire(); });
+                return;
+            }
+        }
+        std::uint32_t line = current_line(now);
         bool any = false;
         for (int n = 0; n < 4; ++n) {
             std::uint16_t& hi = regs[0x18 + n * 2];
@@ -111,7 +169,14 @@ VideoInterface vi;
 
 } // namespace
 
-void vi_init(RetraceHook hook) {
+void vi_init(RetraceHook hook, std::uint32_t retrace_wait) {
+    const char* mode = std::getenv("GCRT_VI");
+    const char* site = std::getenv("GCRT_VI_WAIT");
+    if (site) retrace_wait = static_cast<std::uint32_t>(std::strtoul(site, nullptr, 16));
+    if (retrace_wait && !virtual_time && !(mode && !std::strcmp(mode, "lock"))) {
+        vi.wait_site = retrace_wait;
+        log("gcrt: VI retrace slips until the guest waits at %08x (GCRT_VI=lock keeps it on the clock)\n", retrace_wait);
+    }
     vi.epoch = now_ns();
     vi.hook = std::move(hook);
     register_device(0x2000, 0x1000, &vi);
