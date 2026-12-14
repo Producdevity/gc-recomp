@@ -23,7 +23,8 @@ uint64_t gcbe_dol_hash(const gcbe_program*);
 uint32_t gcbe_flags(const gcbe_program*);
 void gcbe_dol_sha1(const gcbe_program*, uint8_t out[20]);
 /* True when `path` holds an image from this translator for the DOL with the given SHA-1
-   (gcbe::sha1 of the DOL bytes) and the given flags; reads only the header. */
+   (gcbe::sha1 of the DOL bytes) and the given flags, whose imports this executable exports;
+   reads only the header and the import names. */
 int gcbe_cache_valid(const char* path, const uint8_t dol_sha1[20], uint32_t flags);
 /* Names the translated functions f_XXXXXXXX for perf (/tmp/perf-PID.map). */
 void gcbe_write_perf_map(const gcbe_program*);

@@ -194,9 +194,21 @@ int gcbe_cache_valid(const char* path, const uint8_t dol_sha1[20], uint32_t flag
     bool ok = std::fread(&h, sizeof h, 1, f) == 1;
     std::fseek(f, 0, SEEK_END);
     long size = std::ftell(f);
+    ok = ok && h.magic == GCBE_MAGIC && h.version == GCBE_VERSION && h.translator == GCBE_TRANSLATOR &&
+         h.flags == flags && size == static_cast<long>(h.file_size) && std::memcmp(h.dol_sha1, dol_sha1, 20) == 0 &&
+         h.imports_offset <= h.relocs_offset && h.relocs_offset <= h.file_size;
+    // An image from a build with other natives may need a symbol this executable lacks.
+    std::vector<char> names(ok ? h.relocs_offset - h.imports_offset : 0);
+    ok = ok && std::fseek(f, static_cast<long>(h.imports_offset), SEEK_SET) == 0 &&
+         std::fread(names.data(), 1, names.size(), f) == names.size();
     std::fclose(f);
-    return ok && h.magic == GCBE_MAGIC && h.version == GCBE_VERSION && h.translator == GCBE_TRANSLATOR &&
-           h.flags == flags && size == static_cast<long>(h.file_size) && std::memcmp(h.dol_sha1, dol_sha1, 20) == 0;
+    std::size_t at = 0;
+    for (std::uint32_t i = 0; ok && i < h.import_count; ++i) {
+        const void* end = at < names.size() ? std::memchr(names.data() + at, 0, names.size() - at) : nullptr;
+        ok = end && resolve(names.data() + at);
+        if (ok) at = static_cast<const char*>(end) - names.data() + 1;
+    }
+    return ok;
 }
 
 void gcbe_write_perf_map(const gcbe_program* p) {

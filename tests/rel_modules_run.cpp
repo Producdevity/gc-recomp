@@ -4,6 +4,7 @@
 // Usage: gc-rel-modules-test WORKDIR
 #include "a64_translate.hpp"
 #include "discover.hpp"
+#include "gcbe/blob.h"
 #include "gcbe/loader.h"
 #include "gcbe/modules.hpp"
 #include "gcrt/program.hpp"
@@ -13,6 +14,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <vector>
@@ -291,6 +294,19 @@ int main(int argc, char** argv) {
         std::set<std::uint32_t> translated;
         for (unsigned n = 0; n < gcbe_function_count(program); ++n) translated.insert(gcbe_functions(program)[n].start);
         check(translated == starts, "every discovered function translated");
+        std::uint8_t sha[20];
+        gcbe_dol_sha1(program, sha);
+        check(gcbe_cache_valid(request.out.c_str(), sha, gcbe_flags(program)), "the image is a valid cache");
+        // A build with other natives: the image names a symbol this executable lacks.
+        std::ifstream in(request.out, std::ios::binary);
+        std::vector<char> image((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        gcbe_header h;
+        std::memcpy(&h, image.data(), sizeof h);
+        check(h.import_count > 0, "the image has imports");
+        image[h.imports_offset] = 'X';
+        const std::string other = std::string(argv[1]) + "/module-other.gcbe";
+        std::ofstream(other, std::ios::binary).write(image.data(), static_cast<std::streamsize>(image.size()));
+        check(!gcbe_cache_valid(other.c_str(), sha, gcbe_flags(program)), "an image with a missing import is stale");
     }
 
     check(gcbe::read_linked_module(guest, b, m, error) && m.version == 2 && m.sections.size() == 1, "module B");
