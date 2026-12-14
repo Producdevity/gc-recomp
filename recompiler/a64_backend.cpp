@@ -153,6 +153,8 @@ const char* const kImportNames[I_COUNT] = {
 // keep both empty.
 struct Summary {
     VSet in, out;
+    // Values whose context copy the function, or anything it calls, may read before writing.
+    VSet reads = VSet::all();
     bool fixed = false;
 };
 
@@ -188,6 +190,8 @@ struct Info {
     VSet uses, defs;
     VSet flush;   // values stored to the context by this instruction's call, return or exit
     VSet flush_live;   // passed values also stored at a direct call when live after it
+    VSet seen_after;   // at a direct call: values whose context copy may be read after it returns
+    bool store_lr = true;   // at a direct call: whether the return address goes to the context
     VSet so_copies;   // CR bits set from XER[SO]: SO is used only while one of them is live
     bool falls = true;
     std::vector<Path> paths;
@@ -311,6 +315,7 @@ private:
     void prologue();
     void epilogue();
     void path(int target, unsigned flags, VSet uses = {}, VSet defs = {}, int callee = -1);
+    std::vector<VSet> observed(bool callers, bool callee_reads) const;
     VSet sync(const Path& p) const { return (p.flags & P_RET) ? ret_ : (p.flags & P_ABI) ? abi_ : mask_; }
     // Index of the translated function starting at target (-1: none).
     int callee_at(std::uint32_t target) const {
@@ -426,6 +431,8 @@ private:
     bool exits_ = false;         // whether any return or tail branch constrains ret_must_
     std::vector<Site> sites_;
     std::vector<VSet> demand_;   // live values not counting flushes (analyze)
+    VSet reads_;                 // Summary::reads of this function alone (summarize)
+    bool want_reads_ = false;
     a64::Asm a_;
     FunctionCode out_;
     bool analyzing_ = false;
@@ -507,6 +514,51 @@ void Compiler::path(int target, unsigned flags, VSet uses, VSet defs, int callee
     p.defs = defs;
     p.callee = callee;
     cur().paths.push_back(p);
+}
+
+// Values whose context copy may be read from each instruction on before being written: by
+// instructions, by callees (their passed values, and with callee_reads their Summary::reads), at
+// exits the backend cannot see through, and with callers by this function's callers, which see
+// the return set after it returns. A direct call writes only the results it returns in registers.
+std::vector<VSet> Compiler::observed(bool callers, bool callee_reads) const {
+    auto callee = [&](int c) {
+        const Summary& s = sums_[static_cast<std::size_t>(c)];
+        return callee_reads ? (s.in | s.reads) : s.in;
+    };
+    const VSet ret = callers ? (out_regs_ | ret_) : out_regs_;
+    std::vector<VSet> o(n_ + 1);
+    if (!ended_) {
+        const int next = callee_at(f_.end);
+        o[n_] = next >= 0 ? (callee(next) | ret) : VSet::all();
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t k = n_; k-- > 0;) {
+            const Info& in = info_[k];
+            VSet l;
+            if (in.falls) l |= o[k + 1];
+            for (auto& p : in.paths) {
+                VSet t;
+                if (p.target == kFall) t = o[k + 1];
+                else if (p.target >= 0) t = o[static_cast<std::size_t>(p.target)];
+                VSet u = p.uses, d = p.defs;
+                if (p.callee >= 0) {
+                    u |= callee(p.callee);
+                    if (p.flags & P_RELOAD) d |= sums_[static_cast<std::size_t>(p.callee)].out;
+                    else u |= ret;
+                } else if (p.flags & P_RET) {
+                    u |= ret;
+                } else if (p.flags & (P_FLUSH | P_FLUSH_ALL)) {
+                    u = VSet::all();
+                }
+                l |= u | (t - d);
+            }
+            VSet live = in.uses | (l - in.defs);
+            if ((l & in.so_copies) != VSet{}) live.add_i(V_SO);
+            if (live != o[k]) { o[k] = live; changed = true; }
+        }
+    }
+    return o;
 }
 
 void Compiler::analyze() {
@@ -626,6 +678,8 @@ void Compiler::analyze() {
     }
     VSet lr;
     lr.add_i(V_LR);
+    if (want_reads_) reads_ = observed(false, false)[0];
+    const std::vector<VSet> seen = f_.exact ? std::vector<VSet>() : observed(true, true);
     const VSet pass = pass_set(false);
     ret_must_ = pass_set(true);
     exits_ = false;
@@ -643,7 +697,14 @@ void Compiler::analyze() {
                 const VSet wanted = (p.flags & P_RELOAD) ? demand_[k + 1] : out_regs_;
                 sites_.push_back({static_cast<std::size_t>(p.callee), out & written_ & pass, wanted & pass_set(true)});
                 if (!f_.exact) {
-                    if (p.flags & P_RELOAD) info_[k].flush_live = f & s.in - s.out;
+                    if (p.flags & P_RELOAD) {
+                        // A value neither the callee nor anything after the call reads stays where it is.
+                        const VSet keep = s.reads | s.in | seen[k + 1];
+                        f = f & keep;
+                        info_[k].flush_live = f & s.in - s.out;
+                        info_[k].seen_after = seen[k + 1];
+                        info_[k].store_lr = keep.has_i(V_LR);
+                    }
                     f = f - s.in;
                 }
                 p.uses |= s.in;
@@ -2732,14 +2793,17 @@ void Compiler::guest_call(std::uint32_t pc, std::uint32_t target) {
     if (analyzing_) return;
     VSet after = info_[k_ + 1].live_in;
     flush((flush_here() | (info_[k_].flush_live & after)) - lr, false);
-    a_.mov32(kT1, pc + 4);
-    a_.strw(kT1, xc_, offsetof(gc_ctx, lr));
+    if (info_[k_].store_lr) {
+        a_.mov32(kT1, pc + 4);
+        a_.strw(kT1, xc_, offsetof(gc_ctx, lr));
+    }
     if (callee >= 0) {
         const Summary& s = sums_[static_cast<std::size_t>(callee)];
         arg_moves(s.in, true);
         out_.calls.push_back({static_cast<std::uint32_t>(a_.pos()), target});
         a_.bl(0);
-        const VSet stored = s.out - demand_[k_ + 1];   // results this function does not use
+        // Results this function does not use, where their context copy may still be read.
+        const VSet stored = (s.out - demand_[k_ + 1]) & (f_.exact ? VSet::all() : info_[k_].seen_after);
         for (unsigned v = 0; v < NI; ++v)
             if (stored.has_i(v)) a_.strw(static_cast<unsigned>(arg_reg_i(v)), xc_, ctx_off_i(v));
         for (unsigned v = 0; v < NF; ++v)
@@ -3641,6 +3705,7 @@ FunctionCode Compiler::run() {
 }
 
 Summary Compiler::summarize(std::vector<Site>& sites) {
+    want_reads_ = true;
     decode();
     schedule();
     analyze();
@@ -3649,6 +3714,7 @@ Summary Compiler::summarize(std::vector<Site>& sites) {
     Summary s;
     s.in = info_[0].live_in & pass_set(false);
     if (exits_) s.out = ret_must_;
+    s.reads = reads_;
     return s;
 }
 
@@ -3780,6 +3846,7 @@ bool summarize_all(const gcr::Program& program, const Options& options, std::vec
         callees.erase(std::unique(callees.begin(), callees.end()), callees.end());
         own[n].in = own[n].in | s.in;
         own[n].out = own[n].out | s.out;
+        own[n].reads = s.reads;
         moved = here != sites[n];
         sites[n] = std::move(here);
         return true;
@@ -3803,6 +3870,19 @@ bool summarize_all(const gcr::Program& program, const Options& options, std::vec
         update(n);
         if (moved)
             for (std::size_t c : callees) update(c);
+    }
+    // What a function reads includes what its callees read. Each function's last analysis
+    // saw the final conventions: a change to one requeues the function and its callers.
+    for (std::size_t n = 0; n < count; ++n)
+        if (!sums[n].fixed) sums[n].reads = own[n].reads;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t n = 0; n < count; ++n) {
+            if (sums[n].fixed) continue;
+            VSet r = sums[n].reads;
+            for (const Site& site : sites[n]) r |= sums[site.callee].reads;
+            if (r != sums[n].reads) { sums[n].reads = r; changed = true; }
+        }
     }
     return true;
 }

@@ -83,16 +83,23 @@ bool same_fp(double x, double y) {
     std::uint64_t a = gc_d2u(x), b = gc_d2u(y);
     return a == b || (is_nan64(a) && is_nan64(b));
 }
-// Direct calls between translated functions hand arguments over in host registers, so the
-// context's r5-r10 and f3-f8 (both halves) keep stale values where the C path stores the
-// arguments. Exact mode synchronises everything and compares them too.
+// After a return, callers see only the return set of the volatile values (r1-r4, r13, f1, f2,
+// SO, OV). The C path also stores volatile values at its calls, where the backend stores only
+// those that something may read. Exact mode synchronises everything and compares them too.
 void contract_view(gc_ctx& backend, const gc_ctx& c) {
 #ifndef GCBE_FUZZ_EXACT
-    for (unsigned n = 5; n <= 10; ++n) backend.r[n] = c.r[n];
-    for (unsigned n = 3; n <= 8; ++n) {
+    backend.r[0] = c.r[0];
+    for (unsigned n = 5; n <= 12; ++n) backend.r[n] = c.r[n];
+    for (unsigned n = 0; n <= 13; ++n) {
+        if (n == 1 || n == 2) continue;
         backend.f[n] = c.f[n];
         backend.ps1[n] = c.ps1[n];
     }
+    for (unsigned n = 0; n < 32; ++n)
+        if (n < 8 || n >= 20) backend.cr[n] = c.cr[n];
+    backend.lr = c.lr;
+    backend.ctr = c.ctr;
+    backend.ca = c.ca;
 #else
     (void)backend;
     (void)c;
