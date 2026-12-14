@@ -105,7 +105,9 @@ std::uint32_t pi_cause() {
     if (hollywood) cause |= hollywood->irq();
     return cause;
 }
+std::atomic<bool> interrupt_check{true};
 void interrupts_changed() {
+    interrupt_check.store(true, std::memory_order_release);
     if ((pi_cause() & pi_device.mask) || decrementer_pending()) {
         raise_attention();
     }
@@ -180,6 +182,7 @@ void gc_io_write16(uint32_t ea, uint16_t v) {
     std::uint32_t o;
     Device* d = find(ea, o);
     if (!d) unmapped("16-bit write", ea);
+    interrupt_check.store(true, std::memory_order_relaxed);
     d->write16(o, v);
 }
 
@@ -199,6 +202,7 @@ void gc_io_write32(uint32_t ea, uint32_t v) {
     std::uint32_t o;
     Device* d = find(ea, o);
     if (!d) unmapped("32-bit write", ea);
+    interrupt_check.store(true, std::memory_order_relaxed);
     d->write32(o, v);
 }
 

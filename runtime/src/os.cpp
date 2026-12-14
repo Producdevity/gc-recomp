@@ -254,8 +254,13 @@ __attribute__((noinline)) void deliver(gc_ctx* c, std::uint32_t exception) {
 
 // Delivers pending interrupts while MSR[EE] allows; true if any was taken.
 bool deliver_pending(gc_ctx* c) {
+    if (!(gc_msr & MSR_EE) || !interrupt_check.exchange(false, std::memory_order_acq_rel)) return false;
     bool any = false;
-    for (int guard = 0; guard < 16 && (gc_msr & MSR_EE); ++guard) {
+    for (int guard = 0;; ++guard) {
+        if (guard == 16 || !(gc_msr & MSR_EE)) {
+            interrupt_check.store(true, std::memory_order_relaxed);
+            break;
+        }
         if (decrementer_pending()) {
             clear_decrementer();
             deliver(c, 8);
@@ -507,7 +512,8 @@ void gc_mtmsr(gc_ctx* c, uint32_t value) {
     std::uint32_t old = gc_msr;
     gc_msr = value;
     if (!(old & MSR_EE) && (value & MSR_EE)) {
-        run_due_events();
+        // In host time the timer thread raises gc_attn when an event falls due.
+        if (virtual_time || gc_attn) run_due_events();
         deliver_pending(c);
     }
 }

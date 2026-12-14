@@ -4,6 +4,7 @@
 #include "gcrt/program.hpp"
 #include "gcrt/recomp.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -117,6 +118,9 @@ enum : std::uint32_t {
 };
 // Devices call this whenever their interrupt output may have changed.
 void interrupts_changed();
+// Set by interrupts_changed, raise_attention and device writes; deliver_pending looks at the
+// devices only while it is set and clears it when none is pending.
+extern std::atomic<bool> interrupt_check;
 std::uint32_t pi_cause();      // Recomputed from device state.
 std::uint32_t pi_mask();
 

@@ -108,6 +108,7 @@ bool run_due_events() {
         fn();
         any = true;
     }
+    if (any) interrupt_check.store(true, std::memory_order_release);
     return any;
 }
 

@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <ctime>
 #include <sys/mman.h>
 
@@ -52,6 +53,13 @@ bool dec_fired = false;
 gc_func* table = nullptr;
 std::size_t table_size = 0, table_bytes = 0;
 std::uint32_t table_base = 0;
+// Indirect calls in front of the table, whose entries for a few hundred hot targets are spread
+// over megabytes and miss the cache and the TLB.
+struct Recent {
+    std::uint32_t address;
+    gc_func func;
+};
+Recent recent[2048];
 std::function<void()> module_sync;
 } // namespace
 
@@ -98,6 +106,7 @@ std::atomic<gc_ctx*> attention_context{nullptr};
 }
 
 void raise_attention() {
+    interrupt_check.store(true, std::memory_order_release);
     gc_attn = 1;
     // A context switch publishes the new context, then copies gc_attn into it: either it
     // sees this store or this thread sees the new context.
@@ -185,11 +194,13 @@ void register_functions(const gc_func_entry* functions, unsigned count) {
         if ((functions[i].start & 3) || index >= table_size) fatal("function %08x outside the function table", functions[i].start);
         table[index] = functions[i].func;
     }
+    std::memset(recent, 0, sizeof recent);
 }
 
 void unregister_functions(std::uint32_t start, std::uint32_t end) {
     for (std::uint32_t a = start & ~3u; a < end; a += 4)
         if (std::uint32_t index = (a - table_base) / 4; index < table_size) table[index] = nullptr;
+    std::memset(recent, 0, sizeof recent);
 }
 
 void set_module_sync(std::function<void()> sync) { module_sync = std::move(sync); }
@@ -202,9 +213,15 @@ static void modules_changed() {
 }
 
 gc_func lookup(std::uint32_t address) {
+    Recent& r = recent[(address >> 2) % std::size(recent)];
+    if (r.address == address && r.func) return r.func;
     std::uint32_t index = (address - table_base) / 4;
     if ((address & 3) || index >= table_size) return nullptr;
-    return table[index];
+    if (gc_func f = table[index]) {
+        r = {address, f};
+        return f;
+    }
+    return nullptr;
 }
 
 } // namespace gcrt
