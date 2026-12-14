@@ -12,6 +12,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -166,7 +167,13 @@ void reverb_case(gc_ctx& g, unsigned run) {
     const auto limit = [] { return rng() % 8 ? 1 + rng() % 64 : rng() % 2; };
     for (std::uint32_t at : {24u, 116u, 120u, 124u, 184u, 188u, 224u, 228u, 232u}) gcrt::write32(kState + at, limit());
     gcrt::write32(kState + 60, run % 4 ? limit() : 0);
-    for (std::uint32_t at : {12u, 16u, 20u, 56u, 104u, 108u, 112u, 176u, 180u, 212u, 216u, 220u}) gcrt::write32(kState + at, rng() % 64);
+    // Most runs keep every index inside its line, as the game does; the rest may start past the end.
+    const std::pair<std::uint32_t, std::uint32_t> indices[] = {{12, 24}, {16, 24}, {20, 24}, {56, 60}, {104, 116}, {108, 120},
+                                                                {112, 124}, {176, 184}, {180, 188}, {212, 224}, {216, 228}, {220, 232}};
+    for (const auto& [at, length] : indices) {
+        const std::uint32_t n = gcrt::read32(kState + length);
+        gcrt::write32(kState + at, run % 4 == 3 || n == 0 ? rng() % 64 : rng() % n);
+    }
     gcrt::write32(kState + 268, run % 11 == 0 ? rng() : 0);
     gcrt::write32(kState + 312, run % 2 ? kBusIn : 0);
     gcrt::write32(kState + 316, run % 3 == 1 ? kBusOut : 0);
