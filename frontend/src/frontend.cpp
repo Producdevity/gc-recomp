@@ -734,6 +734,7 @@ int run_frontend(const GameInfo& game, int argc, char** argv) {
 
     sg::GlesLimits limits;
     limits.efb.height = game.efb_height;
+    if (game.queued_tasks) limits.queued_tasks = game.queued_tasks;
     limits.direct.shading = std::getenv("GCRT_SHADING_EXACT") ? sg::DirectShading::exact : sg::DirectShading::fast;
     // Recompiled code writes guest RAM without telling the renderer.
     limits.direct.stamp_resident_copies = true;

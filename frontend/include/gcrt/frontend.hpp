@@ -27,6 +27,9 @@ struct GameInfo {
     // BootOptions::retrace_wait: a late frame costs its overrun, not a whole field.
     // GCRT_VI=lock turns it off.
     std::uint32_t retrace_wait = 0;
+    // GlesLimits::queued_tasks; 0 keeps Starlet's default. Deeper queues ride out slow frames at
+    // the cost of input lag.
+    unsigned queued_tasks = 0;
 };
 
 // Command line:
