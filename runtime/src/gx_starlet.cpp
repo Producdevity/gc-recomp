@@ -203,6 +203,7 @@ struct Backend final : GxBackend {
         draw_gap_ns = options.draw_rate ? 1000000000ull / options.draw_rate : 0;
         sg::Limits limits;
         limits.merge_primitives = options.merge_primitives;
+        limits.wii = wii();
         for (unsigned a : {0x80u, 0x81u, 0x82u, 0x83u, 0xA0u, 0xA1u, 0xA2u, 0xA3u}) limits.filtered_bp.set(a);
         if (draw_gap_ns) limits.filtered_bp.set(kDrawPassBp);
         sg::EfbLayout layout;
