@@ -118,6 +118,9 @@ inline const std::vector<Native>& natives() {
          {{"savegpr_25", 0x1394EC}, {"restgpr_25", 0x139538}}, false, false, false, false, true, 0, true},
         {"savegpr_25", 8, 0x54517949c4d7c430ull, 0x802DCD6Cu, {}, true, false, false, false, false, 0, true},
         {"restgpr_25", 8, 0x42d481c008333620ull, 0x802DCDB8u, {}, true, false, false, false, false, 0, true},
+        // New Super Mario Bros. Wii's draw pass, 0x800B64E0: calls the function word 0 of r3
+        // points to, if any, then the 2D pass. A draw rate leaves it out of undrawn frames.
+        {"DrawPass", 13, 0x51c6799855658b1full},
     };
     return table;
 }

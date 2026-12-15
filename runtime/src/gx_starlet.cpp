@@ -58,23 +58,36 @@ struct RamReader final : sg::MemoryReader {
     }
 };
 
+// At most one frame per gap, and never two in a row: drawing every frame would keep a game that
+// fell below 40 slow. A frame draws once 3/4 of the gap has passed since the last drawn one
+// began, so 60 frames per second draw every second one at a rate of 30.
+std::uint64_t draw_gap_ns = 0;
+struct DrawRate {
+    bool drawing = true;
+    std::uint64_t drawn_at = 0;
+    void next_frame() {
+        const std::uint64_t now = now_ns();
+        set(!drawing && now - drawn_at >= draw_gap_ns / 4 * 3, now);
+    }
+    void set(bool draw, std::uint64_t now) {
+        drawing = draw;
+        if (draw) drawn_at = now;
+    }
+};
+DrawRate guest_rate;
+
+// begin_draw_pass's answer in the stream: this value, plus 1 to draw, in a BP register the
+// hardware does not have.
+constexpr std::uint8_t kDrawPassBp = 0x7F;
+constexpr std::uint32_t kDrawPass = 0x445000;
+
 struct Sink final : sg::CommandSink {
     GxRenderer* renderer = nullptr;
     bool skip_draws = false;
     sg::Decoder* decoder = nullptr;
-    // Draw rate: whether the current frame draws, and when the last drawn one began.
-    std::uint64_t draw_gap_ns = 0, drawn_at = 0;
-    bool drawing = true;
-
-    // A frame ends at its display copy. The next one draws once 3/4 of the gap has passed since
-    // the last drawn frame began, so 60 frames per second draw every second one at a rate of 30.
-    // Never two in a row: drawing every frame would keep a game that fell below 40 slow.
-    void end_frame() {
-        if (!draw_gap_ns) return;
-        const std::uint64_t now = now_ns();
-        drawing = !drawing && now - drawn_at >= draw_gap_ns / 4 * 3;
-        if (drawing) drawn_at = now;
-    }
+    // Whether the current frame draws. A frame ends at its display copy; the next one goes by its
+    // draw pass (begin_draw_pass) if it has one.
+    DrawRate rate;
 
     std::map<std::uint32_t, unsigned> copy_targets;
     bool draw(const sg::State& state, const sg::Draw& d, sg::MemoryReader& memory) override {
@@ -110,7 +123,7 @@ struct Sink final : sg::CommandSink {
                 }
             }
         }
-        if (renderer && !skip_draws && drawing) renderer->draw(state, d, memory);
+        if (renderer && !skip_draws && rate.drawing) renderer->draw(state, d, memory);
         return true;
     }
     bool invalidate_vertices() override { return true; }
@@ -118,9 +131,13 @@ struct Sink final : sg::CommandSink {
     // in unused maps' modes, with the unused bits 17-18 and 22-23 set and max anisotropy at
     // its unused value 3. The hardware ignores the unused bits; anisotropy 3 samples as 4x.
     bool filter_bp(const sg::State&, std::uint8_t address, std::uint32_t& value) override {
+        if (address == kDrawPassBp) {
+            if ((value & ~1u) != kDrawPass) return true;
+            rate.set(value & 1, now_ns());
+            return false;
+        }
         value &= ~0x00C60000u;
         if (((value >> 19) & 3) == 3) value &= ~(1u << 19);
-        (void)address;
         return true;
     }
     bool bp_write(const sg::State& state, std::uint8_t address, std::uint32_t value) override {
@@ -150,15 +167,15 @@ struct Sink final : sg::CommandSink {
         std::uint32_t destination = (state.bp(0x4B) & 0x00FFFFFFu) << 5;
         if (command & 0x4000) {
             ++stats.display_copies;
-            if (drawing) {
+            if (rate.drawing) {
                 ++stats.drawn_frames;
                 sg::DisplayCopy plan = sg::plan_display_copy(state, {source, size, stride, command & 3}, clear);
                 xfbs[destination] = {plan.width, plan.height, plan.stride};
                 if (draw_gap_ns) last_drawn_xfb = destination;
                 if (renderer) renderer->display_copy(plan, destination);
             }
-            end_frame();
-        } else if (drawing) {
+            if (draw_gap_ns) rate.next_frame();
+        } else if (rate.drawing) {
             ++stats.texture_copies;
             // The SDK selects the Z24 pixel format just for depth copies.
             bool depth = (state.bp(0x43) & 7) == 3;
@@ -183,10 +200,11 @@ struct Backend final : GxBackend {
     Backend(GxRenderer* renderer, StarletOptions options) {
         sink.renderer = renderer;
         sink.skip_draws = options.skip_draws;
-        if (options.draw_rate) sink.draw_gap_ns = 1000000000ull / options.draw_rate;
+        draw_gap_ns = options.draw_rate ? 1000000000ull / options.draw_rate : 0;
         sg::Limits limits;
         limits.merge_primitives = options.merge_primitives;
         for (unsigned a : {0x80u, 0x81u, 0x82u, 0x83u, 0xA0u, 0xA1u, 0xA2u, 0xA3u}) limits.filtered_bp.set(a);
+        if (draw_gap_ns) limits.filtered_bp.set(kDrawPassBp);
         sg::EfbLayout layout;
         layout.height = options.efb_height;
         decoder = std::make_unique<sg::Decoder>(memory, sink, limits, layout);
@@ -262,6 +280,15 @@ struct Backend final : GxBackend {
 
 std::uint32_t shown_xfb(std::uint32_t address) { return last_drawn_xfb ? last_drawn_xfb : address; }
 
+bool begin_draw_pass() {
+    if (!draw_gap_ns) return true;
+    guest_rate.next_frame();
+    const std::uint32_t value = kDrawPass | guest_rate.drawing;
+    for (const std::uint32_t byte : {0x61u, std::uint32_t(kDrawPassBp), value >> 16, value >> 8 & 0xFF, value & 0xFF})
+        gc_gather_store(0xCC008000u, byte, 1);
+    return guest_rate.drawing;
+}
+
 GxBackend* starlet_backend(GxRenderer* renderer, StarletOptions options) { return new Backend(renderer, options); }
 const GxStats& gx_stats() { return stats; }
 
@@ -275,3 +302,28 @@ bool xfb_info(std::uint32_t address, int& width, int& height, std::size_t& strid
 }
 
 } // namespace gcrt
+
+using namespace gcrt;
+
+extern "C" void hle_DrawPass(gc_ctx* c) {
+    if (!begin_draw_pass()) return;
+    // The address in the bl at pc.
+    const auto target = [](std::uint32_t pc) {
+        const std::uint32_t w = read32(pc);
+        if ((w & 0xFC000003u) != 0x48000001u) fatal("draw pass: %08x at %08x is not a call", w, pc);
+        return pc + (w & 0x01FFFFFCu) - (w & 0x02000000u);
+    };
+    const std::uint32_t lr = c->lr, sp = c->r[1], at = target(lr - 4);
+    write32(sp - 16, sp);
+    write32(sp + 4, lr);
+    c->r[1] = sp - 16;
+    if (const std::uint32_t scene = read32(c->r[3])) {
+        c->r[12] = c->ctr = scene;
+        c->lr = at + 0x20;
+        gc_call(c, scene);
+    }
+    c->lr = at + 0x24;
+    gc_call(c, target(at + 0x20));
+    c->r[0] = c->lr = lr;
+    c->r[1] = sp;
+}

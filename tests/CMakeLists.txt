@@ -12,6 +12,11 @@ add_executable(gc-gx-sync-test gx_sync_run.cpp)
 target_link_libraries(gc-gx-sync-test PRIVATE gcrt)
 add_test(NAME gx_sync COMMAND gc-gx-sync-test)
 
+# Draw rate: the game's draw pass and the GX thread agree on each frame.
+add_executable(gc-draw-rate-test draw_rate_run.cpp)
+target_link_libraries(gc-draw-rate-test PRIVATE gcrt)
+add_test(NAME draw_rate COMMAND gc-draw-rate-test)
+
 # DSP mailbox polls run due events.
 add_executable(gc-dsp-poll-test dsp_poll_run.cpp)
 target_link_libraries(gc-dsp-poll-test PRIVATE gcrt)

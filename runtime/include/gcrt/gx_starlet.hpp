@@ -51,12 +51,16 @@ struct StarletOptions {
     // decoded (interrupts, tokens and state as usual) without their draws and copies, and the last
     // drawn frame stays on screen. Their texture copies keep the last drawn frame's result, and
     // EFB peeks read what it left, so a game sees its render-to-texture effects one frame late.
+    // A game whose draw pass asks begin_draw_pass does not run it in those frames at all.
     unsigned draw_rate = 0;
 };
 
 // The backend to pass to gx_init. The renderer may be null.
 GxBackend* starlet_backend(GxRenderer*, StarletOptions);
 const GxStats& gx_stats();
+// Guest thread, where a game's own draw pass begins: whether to run it. With a draw rate the
+// answer goes into the GX stream, and the frame up to the next display copy draws or not by it.
+bool begin_draw_pass();
 // The XFB a display copy last wrote at this physical address: width/height/stride, or false.
 bool xfb_info(std::uint32_t address, int& width, int& height, std::size_t& stride);
 // GX thread: the XFB to show when the video interface scans out this one: itself, or with a
