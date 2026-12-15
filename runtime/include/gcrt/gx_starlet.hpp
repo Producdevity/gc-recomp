@@ -46,7 +46,8 @@ struct StarletOptions {
     // Development: decode without drawing (copies and presentation still run), to measure
     // what the draws cost the other threads.
     bool skip_draws = false;
-    // At most this many frames drawn per second; 0 draws every frame. The frames in between are
+    // At most this many frames drawn per second and never two in a row, so a game that runs at
+    // this rate itself must leave it 0; 0 draws every frame. The frames in between are
     // decoded (interrupts, tokens and state as usual) without their draws and copies, and the last
     // drawn frame stays on screen. Their texture copies keep the last drawn frame's result, and
     // EFB peeks read what it left, so a game sees its render-to-texture effects one frame late.

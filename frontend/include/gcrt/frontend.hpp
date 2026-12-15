@@ -21,8 +21,8 @@ struct GameInfo {
     // Once the overlay is up, on the GL thread with the overlay's lock held: sbc-port-overlay
     // calls such as spo_screen_open are allowed. Not called without the overlay.
     void (*overlay_ready)() = nullptr;
-    // At most this many frames drawn per second, game logic at its own rate; 0 draws all
-    // (StarletOptions::draw_rate). --draw-rate N overrides it.
+    // At most this many frames drawn per second and at most every second one, game logic at its
+    // own rate; 0 draws all (StarletOptions::draw_rate). --draw-rate N overrides it.
     unsigned draw_rate = 0;
     // BootOptions::retrace_wait: a late frame costs its overrun, not a whole field.
     // GCRT_VI=lock turns it off.

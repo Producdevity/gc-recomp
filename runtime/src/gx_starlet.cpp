@@ -67,12 +67,12 @@ struct Sink final : sg::CommandSink {
     bool drawing = true;
 
     // A frame ends at its display copy. The next one draws once 3/4 of the gap has passed since
-    // the last drawn frame began, so 60 frames per second draw every second one at a rate of 30,
-    // and a game slower than 40 draws every frame.
+    // the last drawn frame began, so 60 frames per second draw every second one at a rate of 30.
+    // Never two in a row: drawing every frame would keep a game that fell below 40 slow.
     void end_frame() {
         if (!draw_gap_ns) return;
         const std::uint64_t now = now_ns();
-        drawing = now - drawn_at >= draw_gap_ns / 4 * 3;
+        drawing = !drawing && now - drawn_at >= draw_gap_ns / 4 * 3;
         if (drawing) drawn_at = now;
     }
 
