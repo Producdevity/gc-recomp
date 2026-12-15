@@ -89,6 +89,31 @@ int main() {
     }
     check(drawn() == passes, "queued frames keep their answers");
 
+    // A requested pass waits for one to come, runs right after a drawn one, and runs once.
+    while (!gcrt::begin_draw_pass()) display_copy();
+    display_copy();
+    drawn();
+    gcrt::request_draw_pass();
+    for (const bool run : {true, false, true, false}) {
+        check(gcrt::begin_draw_pass() == run, "a requested pass runs, then every second one");
+        display_copy();
+        check(drawn() == run, "a requested frame draws");
+    }
+    gcrt::request_draw_pass();
+    display_copy();
+    display_copy();
+    drawn();
+    check(gcrt::begin_draw_pass(), "a request outlives frames without a pass");
+    display_copy();
+    check(drawn() == 1, "a frame requested earlier draws");
+
+    // A gap that is not over holds back any other pass.
+    options.draw_rate = 1;
+    const std::unique_ptr<gcrt::GxBackend> slow(gcrt::starlet_backend(nullptr, options));
+    check(!gcrt::begin_draw_pass() && !gcrt::begin_draw_pass(), "passes wait for the gap");
+    gcrt::request_draw_pass();
+    check(gcrt::begin_draw_pass() && !gcrt::begin_draw_pass(), "a requested pass does not wait for the gap");
+
     if (failures) return 1;
     std::printf("draw rate: ok\n");
     return 0;

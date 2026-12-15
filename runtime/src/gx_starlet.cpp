@@ -75,6 +75,7 @@ struct DrawRate {
     }
 };
 DrawRate guest_rate;
+bool draw_requested = false;
 
 // begin_draw_pass's answer in the stream: this value, plus 1 to draw, in a BP register the
 // hardware does not have.
@@ -283,12 +284,16 @@ std::uint32_t shown_xfb(std::uint32_t address) { return last_drawn_xfb ? last_dr
 
 bool begin_draw_pass() {
     if (!draw_gap_ns) return true;
-    guest_rate.next_frame();
+    if (draw_requested) guest_rate.set(true, now_ns());
+    else guest_rate.next_frame();
+    draw_requested = false;
     const std::uint32_t value = kDrawPass | guest_rate.drawing;
     for (const std::uint32_t byte : {0x61u, std::uint32_t(kDrawPassBp), value >> 16, value >> 8 & 0xFF, value & 0xFF})
         gc_gather_store(0xCC008000u, byte, 1);
     return guest_rate.drawing;
 }
+
+void request_draw_pass() { draw_requested = draw_gap_ns != 0; }
 
 GxBackend* starlet_backend(GxRenderer* renderer, StarletOptions options) { return new Backend(renderer, options); }
 const GxStats& gx_stats() { return stats; }
@@ -327,4 +332,34 @@ extern "C" void hle_DrawPass(gc_ctx* c) {
     gc_call(c, target(at + 0x20));
     c->r[0] = c->lr = lr;
     c->r[1] = sp;
+}
+
+extern "C" void hle_MapCapture(gc_ctx* c) {
+    const std::uint32_t self = c->r[3], lr = c->lr, sp = c->r[1], at = c->ctr;
+    write32(sp - 16, sp);
+    write32(sp + 4, lr);
+    c->r[1] = sp - 16;
+    // Puts an object into the scene this tick draws.
+    const auto enter = [&](std::uint32_t object, std::uint32_t return_offset) {
+        c->r[3] = object;
+        c->r[12] = c->ctr = read32(read32(object) + 20);
+        c->lr = at + return_offset;
+        gc_call(c, c->ctr);
+    };
+    const std::uint32_t capture = read32(self + 448);
+    if (read8(self + 424)) {
+        request_draw_pass();
+        enter(capture, 0x34);
+    }
+    // dInfo_c::m_instance, whose byte 916 is set while the copy stands in for the map.
+    if (read8(read32(0x80429F7Cu) + 916)) {
+        const std::uint32_t picture = read32(self + 452);
+        write32(picture + 8, read32(capture + 8));
+        enter(picture, 0x6C);
+    } else if (const std::uint32_t map = read32(self + 444)) {
+        enter(map, 0x8C);
+    }
+    c->r[0] = c->lr = lr;
+    c->r[1] = sp;
+    c->r[3] = 1;
 }

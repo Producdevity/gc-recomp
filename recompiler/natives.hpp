@@ -121,6 +121,9 @@ inline const std::vector<Native>& natives() {
         // New Super Mario Bros. Wii's draw pass, 0x800B64E0: calls the function word 0 of r3
         // points to, if any, then the 2D pass. A draw rate leaves it out of undrawn frames.
         {"DrawPass", 13, 0x51c6799855658b1full},
+        // Its world map scene's draw, in a REL module: for one tick, enters the copy of the screen
+        // that the map's menu then shows as its background. That tick has to draw.
+        {"MapCapture", 41, 0x0ede004c24ccd0d3ull},
     };
     return table;
 }

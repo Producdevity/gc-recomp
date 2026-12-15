@@ -75,7 +75,7 @@ const Symbol kRuntime[] = {
     {"hle_WriteMTXPS3x3from3x4", (const void*)&hle_WriteMTXPS3x3from3x4}, {"hle_VecNormalizeSafe", (const void*)&hle_VecNormalizeSafe},
     {"hle_NameHashFind", (const void*)&hle_NameHashFind}, {"hle_NameParamGet", (const void*)&hle_NameParamGet}, {"hle_FindEntryByKey", (const void*)&hle_FindEntryByKey},
     {"hle_OSNotifyLink", (const void*)&hle_OSNotifyLink}, {"hle_OSNotifyUnlink", (const void*)&hle_OSNotifyUnlink},
-    {"hle_DrawPass", (const void*)&hle_DrawPass},
+    {"hle_DrawPass", (const void*)&hle_DrawPass}, {"hle_MapCapture", (const void*)&hle_MapCapture},
 };
 
 const void* resolve(const std::string& name) {

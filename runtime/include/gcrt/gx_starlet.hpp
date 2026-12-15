@@ -61,6 +61,9 @@ const GxStats& gx_stats();
 // Guest thread, where a game's own draw pass begins: whether to run it. With a draw rate the
 // answer goes into the GX stream, and the frame up to the next display copy draws or not by it.
 bool begin_draw_pass();
+// Guest thread: the next draw pass runs whatever the draw rate says, for a copy the game makes
+// only once.
+void request_draw_pass();
 // The XFB a display copy last wrote at this physical address: width/height/stride, or false.
 bool xfb_info(std::uint32_t address, int& width, int& height, std::size_t& stride);
 // GX thread: the XFB to show when the video interface scans out this one: itself, or with a
