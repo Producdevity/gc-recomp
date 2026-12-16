@@ -4,8 +4,12 @@
 #include "gcbe/loader.h"
 
 #include "gcbe/blob.h"
+#include "gcrt/sampler.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
@@ -16,6 +20,9 @@
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
+#include <sys/ucontext.h>
+#else
+#include <ucontext.h>
 #endif
 
 extern "C" {
@@ -33,6 +40,15 @@ gcbe_pair gcbe_psq_l(gc_ctx* c, uint32_t ea, uint32_t w, uint32_t i) {
 void gcbe_psq_st(gc_ctx* c, uint32_t ea, uint32_t w, uint32_t i, double ps0, double ps1) {
     gc_psq_st(c, gc_mem, ea, w, i, ps0, ps1);
 }
+
+// Registers of translated code at a replaced access, as gcbe_io_stub saves them.
+struct gcbe_registers {
+    std::uint64_t x[32];            // x[31]: the condition flags
+    std::uint64_t v[32][2];
+};
+void gcbe_io_stub();
+// Performs the access instruction *word, whose address is a hardware register, for that code.
+void gcbe_io_access(gcbe_registers* r, const std::uint32_t* word);
 
 } // extern "C"
 
@@ -78,6 +94,98 @@ const Symbol kRuntime[] = {
     {"hle_DrawPass", (const void*)&hle_DrawPass}, {"hle_MapCapture", (const void*)&hle_MapCapture},
 };
 
+// Accesses that reach a hardware register without a check (Options::io_faults) fault; on_fault
+// replaces the instruction with a branch to a stub that calls gcbe_io_access:
+//   str x30, [sp, #-16]!; ldr x30, 1f; blr x30; ldr x30, [sp], #16; b next; .word access; 1: .quad gcbe_io_stub
+constexpr std::size_t kStub = 32, kStubs = 8192;
+struct Region { std::uint8_t* code; std::size_t size; std::uint8_t* stubs; std::size_t room, used; Region* next; };
+std::atomic<Region*> regions{nullptr};   // images are never unmapped
+
+struct Access { bool load, vector; unsigned size, rt; std::uint8_t* at; std::uint32_t ea; };
+// Decodes a guest access: [x28, Wm, UXTW] or an offset from a host address.
+bool decode_access(std::uint32_t w, const std::uint64_t* x, Access& a) {
+    const unsigned rn = (w >> 5) & 31, opc = (w >> 22) & 3;
+    const unsigned bytes = 1u << (w >> 30);
+    if (opc > 1 || rn == 31) return false;
+    std::uint64_t at;
+    if ((w & 0x3B20FC00u) == 0x38204800u) at = x[rn] + static_cast<std::uint32_t>(x[(w >> 16) & 31]);
+    else if ((w & 0x3B000000u) == 0x39000000u) at = x[rn] + std::uint64_t((w >> 10) & 0xFFF) * bytes;
+    else if ((w & 0x3B200C00u) == 0x38000000u) at = x[rn] + static_cast<std::int64_t>(static_cast<std::int32_t>(w << 11) >> 23);
+    else return false;
+    const std::uint64_t ea = at - reinterpret_cast<std::uint64_t>(gc_mem);
+    a = {opc == 1, ((w >> 26) & 1) != 0, bytes, w & 31, reinterpret_cast<std::uint8_t*>(at), static_cast<std::uint32_t>(ea)};
+    return ea < 0x100000000ull && gc_is_io(a.ea);
+}
+
+bool patch_access(std::uint8_t* pc, const std::uint64_t* x) {
+    Region* region = nullptr;
+    for (Region* r = regions.load(std::memory_order_acquire); r && !region; r = r->next)
+        if (pc >= r->code && pc < r->code + r->size) region = r;
+    std::uint32_t word;
+    Access access;
+    if (!region) return false;
+    std::memcpy(&word, pc, 4);
+    if (!decode_access(word, x, access)) return false;
+    const bool full = region->used == region->room;
+    static const bool log = std::getenv("GCBE_IO_LOG") != nullptr;
+    if (log || full) {
+        char line[128];
+        std::snprintf(line, sizeof line, "gcbe: %s hardware register %08x in function %08x without a check%s\n",
+                      access.load ? "reads" : "writes", access.ea, gcrt::guest_function(pc), full ? "; no room for its stub" : "");
+        write(2, line, std::strlen(line));
+    }
+    if (full) return false;
+    std::uint8_t* stub = region->stubs + region->used++ * kStub;
+    const auto jump = [](const std::uint8_t* from, const std::uint8_t* to) { return 0x14000000u | (static_cast<std::uint32_t>((to - from) >> 2) & 0x03FFFFFFu); };
+    const std::uint32_t words[6] = {0xF81F0FFEu, 0x580000BEu, 0xD63F03C0u, 0xF84107FEu, jump(stub + 16, pc + 4), word};
+    const auto call = reinterpret_cast<std::uint64_t>(&gcbe_io_stub);
+    const std::uint32_t branch = jump(pc, stub);
+    auto store = [&] {
+        std::memcpy(stub, words, sizeof words);
+        std::memcpy(stub + sizeof words, &call, 8);
+        std::memcpy(pc, &branch, 4);
+    };
+#ifdef __APPLE__
+    pthread_jit_write_protect_np(0);
+    store();
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(stub, kStub);
+    sys_icache_invalidate(pc, 4);
+#else
+    const std::uintptr_t page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
+    auto protect = [&](std::uint8_t* at, int protection) {
+        return mprotect(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(at) & ~(page - 1)), page, protection) == 0;
+    };
+    if (!protect(stub, PROT_READ | PROT_WRITE) || !protect(pc, PROT_READ | PROT_WRITE)) return false;
+    store();
+    protect(stub, PROT_READ | PROT_EXEC);
+    protect(pc, PROT_READ | PROT_EXEC);
+    __builtin___clear_cache(reinterpret_cast<char*>(stub), reinterpret_cast<char*>(stub + kStub));
+    __builtin___clear_cache(reinterpret_cast<char*>(pc), reinterpret_cast<char*>(pc + 4));
+#endif
+    return true;
+}
+
+bool on_fault(void* context) {
+    auto* uc = static_cast<ucontext_t*>(context);
+#ifdef __APPLE__
+    const std::uint64_t* x = uc->uc_mcontext->__ss.__x;
+    const std::uint64_t pc = uc->uc_mcontext->__ss.__pc;
+#else
+    const auto* x = reinterpret_cast<const std::uint64_t*>(uc->uc_mcontext.regs);
+    const std::uint64_t pc = uc->uc_mcontext.pc;
+#endif
+    return patch_access(reinterpret_cast<std::uint8_t*>(pc), x);
+}
+
+std::size_t stub_room(std::size_t code_size) { return std::min(kStubs, code_size / 4); }
+
+void watch_accesses(std::uint8_t* code, std::size_t size, std::uint8_t* stubs) {
+    gcrt::access_fault = on_fault;
+    gcrt::install_fault_handler();
+    regions.store(new Region{code, size, stubs, stub_room(size), 0, regions.load(std::memory_order_relaxed)}, std::memory_order_release);
+}
+
 const void* resolve(const std::string& name) {
     for (const auto& s : kRuntime)
         if (name == s.name) return s.address;
@@ -90,6 +198,64 @@ void fail(char* error, std::size_t size, const std::string& message) {
 }
 
 } // namespace
+
+#ifdef __APPLE__
+#define GCBE_NAME(x) "_" #x
+#else
+#define GCBE_NAME(x) #x
+#endif
+asm(".text\n.p2align 2\n.globl " GCBE_NAME(gcbe_io_stub) "\n" GCBE_NAME(gcbe_io_stub) ":\n"
+    "sub sp, sp, #768\n"
+#define GCBE_PAIRS(op) \
+    op " x0, x1, [sp, #0]\n" op " x2, x3, [sp, #16]\n" op " x4, x5, [sp, #32]\n" op " x6, x7, [sp, #48]\n" \
+    op " x8, x9, [sp, #64]\n" op " x10, x11, [sp, #80]\n" op " x12, x13, [sp, #96]\n" op " x14, x15, [sp, #112]\n" \
+    op " x16, x17, [sp, #128]\n" op " x18, x19, [sp, #144]\n" op " x20, x21, [sp, #160]\n" op " x22, x23, [sp, #176]\n" \
+    op " x24, x25, [sp, #192]\n" op " x26, x27, [sp, #208]\n" op " x28, x29, [sp, #224]\n" \
+    op " q0, q1, [sp, #256]\n" op " q2, q3, [sp, #288]\n" op " q4, q5, [sp, #320]\n" op " q6, q7, [sp, #352]\n" \
+    op " q8, q9, [sp, #384]\n" op " q10, q11, [sp, #416]\n" op " q12, q13, [sp, #448]\n" op " q14, q15, [sp, #480]\n" \
+    op " q16, q17, [sp, #512]\n" op " q18, q19, [sp, #544]\n" op " q20, q21, [sp, #576]\n" op " q22, q23, [sp, #608]\n" \
+    op " q24, q25, [sp, #640]\n" op " q26, q27, [sp, #672]\n" op " q28, q29, [sp, #704]\n" op " q30, q31, [sp, #736]\n"
+    GCBE_PAIRS("stp")
+    "mrs x1, nzcv\n"
+    "stp x30, x1, [sp, #240]\n"
+    "add x1, x30, #8\n"            // the replaced instruction, after the stub's return branch
+    "ldr x2, [sp, #768]\n"         // the code's own x30, below which it has x29
+    "stp x29, x2, [sp, #-16]!\n"   // a frame record, so that a stack walk finds the function
+    "mov x29, sp\n"
+    "add x0, sp, #16\n"
+    "bl " GCBE_NAME(gcbe_io_access) "\n"
+    "add sp, sp, #16\n"
+    "ldp x30, x1, [sp, #240]\n"
+    "msr nzcv, x1\n"
+    GCBE_PAIRS("ldp")
+    "add sp, sp, #768\n"
+    "ret\n");
+
+extern "C" void gcbe_io_access(gcbe_registers* r, const std::uint32_t* word) {
+    Access a;
+    if (!decode_access(*word, r->x, a)) {
+        // The same instruction reaches memory as well: the pointer varies.
+        std::uint64_t* value = a.vector ? r->v[a.rt] : &r->x[a.rt];
+        std::uint64_t zero = 0;
+        if (!a.vector && a.rt == 31) value = &zero;
+        if (a.load) { std::uint64_t v = 0; std::memcpy(&v, a.at, a.size); *value = v; if (a.vector) r->v[a.rt][1] = 0; }
+        else std::memcpy(a.at, value, a.size);
+        return;
+    }
+    // Translated code holds the bytes as they lie in guest memory.
+    if (a.load) {
+        std::uint64_t v = a.size == 8 ? __builtin_bswap64(gcbe_io_read64(a.ea)) : a.size == 4 ? __builtin_bswap32(gc_io_read32(a.ea))
+                        : a.size == 2 ? __builtin_bswap16(gc_io_read16(a.ea)) : gc_io_read8(a.ea);
+        if (a.vector) { r->v[a.rt][0] = v; r->v[a.rt][1] = 0; }
+        else if (a.rt != 31) r->x[a.rt] = v;
+        return;
+    }
+    const std::uint64_t v = a.vector ? r->v[a.rt][0] : a.rt == 31 ? 0 : r->x[a.rt];
+    if (a.size == 8) gc_st64(gc_mem, a.ea, __builtin_bswap64(v));
+    else if (a.size == 4) gc_st32(gc_mem, a.ea, __builtin_bswap32(static_cast<std::uint32_t>(v)));
+    else if (a.size == 2) gc_st16(gc_mem, a.ea, __builtin_bswap16(static_cast<std::uint16_t>(v)));
+    else gc_st8(gc_mem, a.ea, static_cast<std::uint32_t>(v) & 0xFF);
+}
 
 extern "C" {
 
@@ -127,7 +293,8 @@ gcbe_program* gcbe_load(const char* path, char* error, size_t error_size) {
         imports.push_back(a);
     }
     std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    std::size_t mapped = (h.code_size + page - 1) / page * page;
+    const std::size_t code_pages = (h.code_size + page - 1) / page * page;
+    const std::size_t mapped = code_pages + stub_room(h.code_size) * kStub;
 #ifdef __APPLE__
     void* mem = mmap(nullptr, mapped, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
 #else
@@ -163,6 +330,7 @@ gcbe_program* gcbe_load(const char* path, char* error, size_t error_size) {
     }
     __builtin___clear_cache(reinterpret_cast<char*>(code), reinterpret_cast<char*>(code + h.code_size));
 #endif
+    watch_accesses(code, h.code_size, code + code_pages);
     auto* p = new gcbe_program;
     p->code = code;
     p->mapped = mapped;

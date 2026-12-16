@@ -21,8 +21,12 @@ void sampler_add_functions(const gc_func_entry* functions, unsigned count);
 // for offline symbolization, then the guest thread and the CPU time the sampled thread
 // used since the previous sample (near zero while it waits).
 void sampler_dump(const std::string& path);
+// Address of the recompiled guest function containing a host code address, or 0.
+std::uint32_t guest_function(void* address);
 // Reports guest fault addresses and the recompiled call stack on fatal signals.
 void install_fault_handler();
+// Called first with a fault's ucontext_t; true when it resolved the fault and the instruction runs again.
+extern bool (*access_fault)(void* context);
 // Logs the recompiled functions on the calling thread's stack.
 void log_guest_stack(const char* why);
 // Reports a device write into the watched range (gc_watch_lo/hi).

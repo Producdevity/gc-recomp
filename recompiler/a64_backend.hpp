@@ -16,6 +16,9 @@ namespace gcbe {
 
 struct Options {
     bool virtual_time = false;   // count loop back-edges as guest time (GC_VIRTUAL_TIME)
+    // Guest accesses go unchecked: one that reaches a hardware register faults, and the loader
+    // replaces it with a call (gcbe_io_access). Off: a check before every access that could.
+    bool io_faults = true;
     bool discovered = false;     // functions found in the DOL (GCBE_FLAG_DISCOVERED)
     // Sorted addresses of REL module sites (gcbe::RelocSite): their current word is executed
     // from guest memory, so the translation holds whatever a later link writes there.

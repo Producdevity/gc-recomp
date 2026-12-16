@@ -214,6 +214,11 @@ public:
     void strb(unsigned rt, unsigned rn, unsigned off) { ldst_uimm(0, false, false, rt, rn, off); }
     void ldrd(unsigned rt, unsigned rn, unsigned off) { ldst_uimm(3, true, true, rt, rn, off); }
     void strd(unsigned rt, unsigned rn, unsigned off) { ldst_uimm(3, false, true, rt, rn, off); }
+    // Signed byte offset, -256..255 (LDUR/STUR).
+    void ldst_simm9(unsigned size, bool load, bool fp, unsigned rt, unsigned rn, int offset) {
+        emit((size << 30) | 0x38000000u | (fp ? 1u << 26 : 0) | (load ? 1u << 22 : 0) |
+             ((static_cast<unsigned>(offset) & 0x1FF) << 12) | (rn << 5) | rt);
+    }
     // Register offset [Xn, Wm, UXTW].
     void ldst_uxtw(unsigned size, bool load, bool fp, unsigned rt, unsigned rn, unsigned rm) {
         emit((size << 30) | 0x38204800u | (fp ? 1u << 26 : 0) | (load ? 1u << 22 : 0) | (rm << 16) | (rn << 5) | rt);

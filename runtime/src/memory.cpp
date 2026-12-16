@@ -24,6 +24,7 @@ namespace gcrt {
 Console console = Console::GameCube;
 namespace {
 constexpr std::uint64_t kSpace = 0x100000000ull;
+constexpr std::size_t kGuard = 0x10000;
 constexpr std::size_t kRamMap = 32u * 1024 * 1024;
 constexpr std::size_t kLockedCache = 64u * 1024;
 std::uint8_t* aram_ = nullptr;
@@ -127,9 +128,10 @@ int shared_memory(std::size_t size) {
 } // namespace
 
 bool memory_init() {
-    void* base = mmap(nullptr, kSpace, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    // Room on both sides: translated code adds an access's offset to a host address.
+    void* base = mmap(nullptr, kSpace + 2 * kGuard, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (base == MAP_FAILED) return false;
-    gc_mem = static_cast<std::uint8_t*>(base);
+    gc_mem = static_cast<std::uint8_t*>(base) + kGuard;
     int fd = shared_memory(kRamMap);
     if (fd < 0) return false;
     for (std::uint32_t at : {0x80000000u, 0xC0000000u}) {

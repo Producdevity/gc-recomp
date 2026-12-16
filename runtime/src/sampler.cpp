@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace gcrt {
@@ -85,9 +86,10 @@ void handler(int, siginfo_t*, void* context) {
     s.count = count;
 }
 
-// Address of the recompiled guest function containing a host code address, or 0.
 // Translated code has no symbols: its host entry points, sorted, with their guest addresses.
 std::vector<std::pair<std::uintptr_t, std::uint32_t>> translated;
+
+} // namespace
 
 std::uint32_t guest_function(void* address) {
     Dl_info info{};
@@ -102,8 +104,6 @@ std::uint32_t guest_function(void* address) {
     if (name[0] != 'f' || name[1] != '_') return 0;
     return static_cast<std::uint32_t>(std::strtoul(name + 2, nullptr, 16));
 }
-
-} // namespace
 
 void sampler_start(unsigned hz) { sampler_start_thread(pthread_self(), hz); }
 
@@ -258,8 +258,10 @@ void sampler_dump(const std::string& path) {
 } // namespace gcrt
 
 namespace gcrt {
+bool (*access_fault)(void* context) = nullptr;
 namespace {
 void fault(int signal, siginfo_t* info, void* context) {
+    if (access_fault && access_fault(context)) return;
     char line[160];
     auto address = reinterpret_cast<std::uintptr_t>(info->si_addr);
     auto base = reinterpret_cast<std::uintptr_t>(gc_mem);
@@ -334,6 +336,8 @@ void install_fault_handler() {
     stack.ss_sp = alternate;
     stack.ss_size = sizeof alternate;
     sigaltstack(&stack, nullptr);
+    static bool installed = false;
+    if (std::exchange(installed, true)) return;
     struct sigaction action{};
     action.sa_sigaction = fault;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;

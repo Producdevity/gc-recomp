@@ -556,7 +556,7 @@ void prepare_programs(sg::GlesRenderer& renderer, SDL_Window* window) {
             draw_progress(window, double(s.finished) / double(s.to_build));
             SDL_Delay(30);
         }
-        log("Prepared %zu shaders in %.1f s (%zu failed)\n", s.built, (now_ns() - start) / 1e9, s.failed);
+        log("Prepared %zu shaders in %.1f s (%zu failed)\n", s.built + s.internal_built, (now_ns() - start) / 1e9, s.failed);
     }
     renderer.build_programs_in_background();
 }

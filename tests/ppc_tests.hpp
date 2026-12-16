@@ -76,6 +76,8 @@ struct Test {
 
 // Data area the tests address through r10.
 constexpr W kData = 0x80100000u;
+// A register file the runner maps at a hardware address.
+constexpr W kDevice = 0xCC002000u;
 
 // Data area contents: 1.5f at +0x40, quantized bytes at +0x50, jump table at +0x80.
 inline std::vector<std::uint8_t> data_image(W case0, W case1) {
@@ -186,6 +188,28 @@ inline std::vector<Test> tests() {
                  {{3, 0xFFFFFFFB}, {6, 0x66}}, {}, {},
                  {{Check::fpr, 1, 0x433000007FFFFFFBull}, {Check::fpr, 2, 0x4330000080000000ull}, {Check::fpr, 3, bits(-5.0)},
                   {Check::fpr, 4, 0x433000007FFFFF66ull}, {Check::fpr, 5, 0x433000007FFFFFFBull}, {Check::gpr, 4, 0x7FFFFFFC}}});
+    // The same accesses through a pointer that is a hardware register first and memory after.
+    t.push_back({"hardware",
+                 {li(0, 2), mtctr(0), li(4, 0), li(6, 48),
+                  cmpw(1, 6, 3),
+                  stw(3, 10, 0), d(44, 3, 10, 4), stfs(1, 10, 8), stfd(1, 10, 16), psq_st(1, 10, 0, 0, 24), x(3, 10, 6, 151),
+                  x(3, 10, 6, 662), addi(12, 10, 64), d(37, 3, 12, -4), d(33, 7, 12, -60), xo(4, 4, 7, 266),
+                  lwz(5, 10, 60), xo(4, 4, 5, 266), d(40, 5, 10, 4), xo(4, 4, 5, 266), lha(5, 10, 4), xo(4, 4, 5, 266),
+                  d(34, 5, 10, 1), xo(4, 4, 5, 266), x(5, 10, 6, 23), xo(4, 4, 5, 266), x(5, 10, 6, 534), xo(4, 4, 5, 266),
+                  lwz(5, 10, 8), xo(4, 4, 5, 266), lwz(5, 10, 20), xo(4, 4, 5, 266), lwz(5, 10, 28), xo(4, 4, 5, 266),
+                  lfs(2, 10, 8), lfd(3, 10, 16), psq_l(4, 10, 0, 0, 24),
+                  x(11, 10, 11, 444), bdnz(-34 * 4), blr},
+                 {{3, 0x12348765}, {10, kDevice}, {11, kData}}, {{1, 1.5}}, {},
+                 {{Check::gpr, 4, 2u * (0x12348765u * 3u + 0x8765u + 0xFFFF8765u + 0x34u + 0x65873412u + 2u * 0x3FC00000u)},
+                  {Check::gpr, 10, kData}, {Check::gpr, 12, kData}, {Check::cr, 1, 0x8},
+                  {Check::fpr, 2, bits(1.5)}, {Check::ps1, 2, bits(1.5)}, {Check::fpr, 3, bits(1.5)},
+                  {Check::fpr, 4, bits(1.5)}, {Check::ps1, 4, bits(1.5)}}});
+    // Register writes keep their order although the first value takes longest.
+    t.push_back({"hardware_order", {xo(4, 3, 5, 491), stw(4, 10, 0x60), stw(3, 10, 0x68), stw(5, 10, 0x64), stw(3, 10, 0x6C),
+                                    d(40, 6, 10, 0x70), blr},
+                 {{3, 100}, {5, 7}, {10, kDevice}}, {}, {}, {{Check::gpr, 4, 14}, {Check::gpr, 6, 0x0213}}});
+    // Run with addresses outside the address space by the runner.
+    t.push_back({"outside", {lwz(4, 3, 0x40), lwz(5, 3, -0x40), blr}, {}, {}, {}, {}});
     // Jump table: bctr to one of two targets selected by r3 (table in data at r10 + 0x80).
     t.push_back({"switch", {rlwinm(0, 3, 2, 0, 29), x(4, 10, 0, 23), mtctr(4), bctr, li(5, 100), blr, li(5, 200), blr},
                  {{3, 1}, {10, kData + 0x80}}, {}, {}, {{Check::gpr, 5, 200}}});

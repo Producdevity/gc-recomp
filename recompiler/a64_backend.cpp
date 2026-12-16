@@ -333,13 +333,27 @@ private:
     unsigned ea_d(unsigned ra, std::int32_t d, bool copy);
     unsigned ea_x(unsigned ra, unsigned rb, bool copy);
     // Stack and small-data bases never address hardware; neither do known RAM addresses.
-    bool needs_io_check(unsigned ra, bool indexed, std::int32_t d = 0) const {
-        if (indexed) return true;
+    bool needs_io_check(unsigned ra, bool indexed, std::int32_t d = 0, unsigned rb = 0) const {
+        if (indexed) return !opt_.io_faults || ((io_regs_ >> ra | io_regs_ >> rb) & 1);
         if (ra == 1 || ra == 2 || ra == 13) return false;
         std::uint32_t base;
-        if (!constant(ra, base)) return true;
+        if (!constant(ra, base)) return !opt_.io_faults || ((io_regs_ >> ra) & 1);
         return gc_is_io(base + static_cast<std::uint32_t>(d));
     }
+    // Registers this function points at hardware registers (lis 0xCC00 and what it computes from
+    // it), or stores through twice in a row at one offset (the gather pipe, passed as a pointer).
+    // They keep the check: a fault is for the rare pointer that comes from elsewhere.
+    std::uint32_t io_regs_ = 0;
+    // Whether a store is followed by another to the same address with no read of it in between.
+    bool refills(std::size_t k) const;
+    void find_io_regs();
+    // A guest access: [xm_, Wea, UXTW], or an offset from the host address of a guest base.
+    // unknown: unchecked, and the pointer could be a hardware register's.
+    struct Ref { unsigned reg; bool host; std::int32_t off; bool unknown; };
+    Ref ref_d(unsigned ra, std::int32_t d, unsigned size, bool update, bool check);
+    Ref ref_x(unsigned ra, unsigned rb, bool update, bool check) { return {ea_x(ra, rb, update), false, 0, !check}; }
+    void access(const Ref& r, unsigned code, bool load, bool fp, unsigned rt);
+    std::vector<std::pair<std::size_t, std::uint8_t>> refs_;   // positions and a64::RefKind of such accesses
     // Known register values (lis/addi/ori chains), reset at labels and calls. The same
     // tracking runs during analysis, so recorded uses match the generated code.
     struct Known { bool known = false; std::uint32_t value = 0; };
@@ -503,6 +517,7 @@ void Compiler::decode() {
         ended_ = (op == Op::b && !i.lk()) ||
                  ((op == Op::bc || op == Op::bclr || op == Op::bcctr) && !i.lk() && (i.bo() & 0x14) == 0x14) || op == Op::rfi;
     }
+    find_io_regs();
 }
 
 void Compiler::path(int target, unsigned flags, VSet uses, VSet defs, int callee) {
@@ -1222,6 +1237,88 @@ unsigned Compiler::ea_d(unsigned ra, std::int32_t d, bool copy) {
     return kT0;
 }
 
+bool Compiler::refills(std::size_t k) const {
+    const Insn store = insns_[k];
+    const unsigned base = store.ra();
+    auto offset = [&](std::size_t at) { return ops_[at] == Op::psq_st ? insns_[at].psq_d() : insns_[at].simm(); };
+    for (std::size_t at = k + 1; at < n_; ++at) {
+        const Insn i = insns_[at];
+        switch (ops_[at]) {
+        case Op::stb: case Op::sth: case Op::stw: case Op::stfs: case Op::stfd: case Op::psq_st:
+            if (i.ra() == base && offset(at) == offset(k)) return true;
+            break;
+        case Op::lbz: case Op::lhz: case Op::lha: case Op::lwz:
+            if (i.rd() == base) return false;
+            [[fallthrough]];
+        case Op::lfs: case Op::lfd: case Op::psq_l: case Op::lfsu: case Op::lfdu: case Op::psq_lu:
+            if (i.ra() == base) return false;
+            break;
+        default:
+            if (i.opcd() != 4 && i.opcd() != 59 && i.opcd() != 63) return false;   // not floating point
+        }
+    }
+    return false;
+}
+
+void Compiler::find_io_regs() {
+    if (!opt_.io_faults) return;
+    for (std::size_t k = 0; k < n_; ++k) {
+        const unsigned base = insns_[k].ra();
+        switch (ops_[k]) {
+        case Op::stb: case Op::sth: case Op::stw: case Op::stfs: case Op::stfd: case Op::psq_st:
+            if (base && base != 1 && base != 2 && base != 13 && refills(k)) io_regs_ |= 1u << base;
+            break;
+        default: break;
+        }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t k = 0; k < n_; ++k) {
+            const Insn i = insns_[k];
+            auto has = [&](unsigned r) { return ((io_regs_ >> r) & 1) != 0; };
+            unsigned dst = 0;
+            switch (ops_[k]) {
+            case Op::addis:
+                if (i.ra() == 0 ? ((i.w & 0xF800) == 0xC800) : has(i.ra())) dst = i.rd();
+                break;
+            case Op::addi: case Op::addic: if (i.ra() && has(i.ra())) dst = i.rd(); break;
+            case Op::add: if (has(i.ra()) || has(i.rb())) dst = i.rd(); break;
+            case Op::ori: case Op::oris: if (has(i.rs())) dst = i.ra(); break;
+            case Op::or_: if (has(i.rs()) || has(i.rb())) dst = i.ra(); break;
+            default: break;
+            }
+            if (dst && !has(dst)) { io_regs_ |= 1u << dst; changed = true; }
+        }
+    }
+}
+
+Compiler::Ref Compiler::ref_d(unsigned ra, std::int32_t d, unsigned size, bool update, bool check) {
+    std::uint32_t value;
+    if (!opt_.io_faults || constant(ra, value)) return {ea_d(ra, d, update), false, 0, false};
+    const bool unknown = !check && ra != 1 && ra != 2 && ra != 13;
+    if (update || check || d == 0) return {ea_d(ra, d, update), false, 0, unknown};
+    const unsigned base = ri(V_R + ra);
+    a_.add_uxtw(kT0, xm_, base);
+    if (d >= -256 && d < 256) return {kT0, true, d, unknown};
+    const std::int32_t lo = d % static_cast<std::int32_t>(size) == 0 ? d & 0xFFF : 0;
+    if (!lo && (d & 0xFFF)) {   // unaligned far offsets: rare
+        a_.code.pop_back();
+        add_imm32(kT0, base, d);
+        return {kT0, false, 0, unknown};
+    }
+    const std::int32_t hi = d - lo;
+    if (hi) a_.addsub_imm(true, hi < 0, false, kT0, kT0, static_cast<unsigned>(std::abs(hi)) >> 12, true);
+    return {kT0, true, lo, unknown};
+}
+
+void Compiler::access(const Ref& r, unsigned code, bool load, bool fp, unsigned rt) {
+    if (!analyzing_ && (r.host || r.unknown))
+        refs_.push_back({a_.pos(), static_cast<std::uint8_t>((r.host ? a64::kHostRef : 0) | (r.unknown ? a64::kUnknownRef : 0))});
+    if (!r.host) { a_.ldst_uxtw(code, load, fp, rt, xm_, r.reg); return; }
+    if (r.off >= 0 && (r.off & ((1 << code) - 1)) == 0) a_.ldst_uimm(code, load, fp, rt, r.reg, static_cast<unsigned>(r.off));
+    else a_.ldst_simm9(code, load, fp, rt, r.reg, r.off);
+}
+
 unsigned Compiler::ea_x(unsigned ra, unsigned rb, bool copy) {
     if (ra == 0) {
         unsigned b = ri(V_R + rb);
@@ -1351,13 +1448,14 @@ void Compiler::emit_load(Insn i, Op op) {
     default: break;
     }
     unsigned d = i.rd(), a = i.ra();
-    bool check = needs_io_check(a, indexed, i.simm());
-    unsigned ea = indexed ? ea_x(a, i.rb(), update) : ea_d(a, i.simm(), update);
+    bool check = needs_io_check(a, indexed, i.simm(), i.rb());
+    const Ref at = indexed ? ref_x(a, i.rb(), update, check) : ref_d(a, i.simm(), size, update, check);
+    const unsigned ea = at.reg;
     int cold_label = new_label(), cont = new_label();
     if (check) io_check(ea, cold_label);
     unsigned code = size == 4 ? 2 : size == 2 ? 1 : 0;
     unsigned dst = wi(V_R + d);
-    a_.ldst_uxtw(code, true, false, dst, xm_, ea);
+    access(at, code, true, false, dst);
     const bool defer = !analyzing_ && !brev && size >= 2 && ireg_[V_R + d] >= 0 && !(update && a == d);
     if (defer) {
         pend_[d] = size == 4 ? 1 : sign ? 3 : 2;
@@ -1429,8 +1527,9 @@ void Compiler::emit_store(Insn i, Op op) {
         });
         return;
     }
-    bool check = needs_io_check(a, indexed, i.simm());
-    unsigned ea = indexed ? ea_x(a, i.rb(), update) : ea_d(a, i.simm(), update);
+    bool check = needs_io_check(a, indexed, i.simm(), i.rb());
+    const Ref at = indexed ? ref_x(a, i.rb(), update, check) : ref_d(a, i.simm(), size, update, check);
+    const unsigned ea = at.reg;
     // A value still holding the bytes as loaded is stored as it is (both swaps cancel).
     const unsigned kind = analyzing_ || brev || op == Op::stwcx ? 0u : pend_[s];
     const bool raw = (size == 4 && kind == 1) || (size == 2 && kind >= 2);
@@ -1441,7 +1540,7 @@ void Compiler::emit_store(Insn i, Op op) {
     if (size == 4 && !brev && !raw) { a_.rev(kT1, val); out = kT1; }
     if (size == 2 && !brev && !raw) { a_.rev16(kT1, val); out = kT1; }
     unsigned code = size == 4 ? 2 : size == 2 ? 1 : 0;
-    a_.ldst_uxtw(code, false, false, out, xm_, ea);
+    access(at, code, false, false, out);
     if (update) set_i(V_R + a, ea);
     bind(cont);
     if (op == Op::stwcx) {
@@ -1650,15 +1749,16 @@ void Compiler::emit_fload(Insn i, Op op) {
     bool update = op == Op::lfsu || op == Op::lfsux || op == Op::lfdu || op == Op::lfdux;
     bool single = op == Op::lfs || op == Op::lfsu || op == Op::lfsx || op == Op::lfsux;
     unsigned d = i.rd(), a = i.ra();
-    bool check = needs_io_check(a, indexed, i.simm());
-    unsigned ea = indexed ? ea_x(a, i.rb(), update) : ea_d(a, i.simm(), update);
+    bool check = needs_io_check(a, indexed, i.simm(), i.rb());
+    const Ref at = indexed ? ref_x(a, i.rb(), update, check) : ref_d(a, i.simm(), single ? 4 : 8, update, check);
+    const unsigned ea = at.reg;
     int cold_label = new_label(), conv = new_label();
     if (check) io_check(ea, cold_label);
     if (single) {
-        a_.ldst_uxtw(2, true, false, kT1, xm_, ea);
+        access(at, 2, true, false, kT1);
         a_.rev(kT1, kT1);
     } else {
-        a_.ldst_uxtw(3, true, false, kT1, xm_, ea);
+        access(at, 3, true, false, kT1);
         a_.rev64(kT1, kT1);
     }
     if (update) set_i(V_R + a, ea);
@@ -1720,9 +1820,10 @@ void Compiler::emit_fstore(Insn i, Op op) {
         });
         return;
     }
-    bool check = needs_io_check(a, indexed, i.simm());
+    bool check = needs_io_check(a, indexed, i.simm(), i.rb());
     unsigned fs = rf(V_F + s);
-    unsigned ea = indexed ? ea_x(a, i.rb(), update) : ea_d(a, i.simm(), update);
+    const Ref at = indexed ? ref_x(a, i.rb(), update, check) : ref_d(a, i.simm(), word ? 4 : 8, update, check);
+    const unsigned ea = at.reg;
     int cold_label = new_label(), cont = new_label();
     if (single) {
         a_.fcvt_sd(31, fs);
@@ -1734,10 +1835,10 @@ void Compiler::emit_fstore(Insn i, Op op) {
     if (check) io_check(ea, cold_label);
     if (word) {
         a_.rev(kT1, 15);
-        a_.ldst_uxtw(2, false, false, kT1, xm_, ea);
+        access(at, 2, false, false, kT1);
     } else {
         a_.rev64(kT1, 15);
-        a_.ldst_uxtw(3, false, false, kT1, xm_, ea);
+        access(at, 3, false, false, kT1);
     }
     if (update) set_i(V_R + a, ea);
     bind(cont);
@@ -1823,14 +1924,13 @@ void Compiler::emit_psq(Insn i, Op op) {
     bool update = op == Op::psq_lu || op == Op::psq_lux || op == Op::psq_stu || op == Op::psq_stux;
     unsigned w = indexed ? i.psqx_w() : i.psq_w(), q = indexed ? i.psqx_i() : i.psq_i();
     unsigned d = i.rd(), a = i.ra();
-    bool check = needs_io_check(a, indexed, indexed ? 0 : i.psq_d());
+    bool check = needs_io_check(a, indexed, indexed ? 0 : i.psq_d(), i.rb());
     unsigned f0 = 0, f1 = 0;
     if (!load) {
         f0 = rf(V_F + d, 30);
         if (!w) f1 = rf(V_P + d, 31);
     }
-    if (indexed) ea_x(a, i.rb(), true);   // EA in kT0
-    else ea_d(a, i.psq_d(), true);
+    const Ref at = indexed ? ref_x(a, i.rb(), update, check) : ref_d(a, i.psq_d(), w ? 4 : 8, update, check);
     int generic = new_label(), cont = new_label();
     // Only the float format is handled inline; others go through the runtime's helper.
     // GQR0 always holds it (mtspr GQR0 checks).
@@ -1839,12 +1939,12 @@ void Compiler::emit_psq(Insn i, Op op) {
         a_.tst_imm(kT1, load ? 0x70000u : 0x7u);
         jcc(a64::NE, generic);
     }
-    if (check) io_check(kT0, generic);
-    if (update) set_i(V_R + a, kT0);
+    if (check) io_check(at.reg, generic);
+    if (update) set_i(V_R + a, at.reg);
     // Both halves move as one 64-bit vector: byte swap per word, then convert per lane.
     if (load) {
         if (w) {
-            a_.ldst_uxtw(2, true, true, 30, xm_, kT0);
+            access(at, 2, true, true, 30);
             a_.rev32_8b(30, 30);
             unsigned fd = wf(V_F + d, 30);
             a_.fcvt_ds(fd, 30);
@@ -1853,7 +1953,7 @@ void Compiler::emit_psq(Insn i, Op op) {
             a_.fmov_imm(pd, 0x70);
             cf(V_P + d, pd);
         } else {
-            a_.ldst_uxtw(3, true, true, 30, xm_, kT0);
+            access(at, 3, true, true, 30);
             a_.rev32_8b(30, 30);
             a_.fcvtl_2d(30, 30);
             unsigned pd = wf(V_P + d, 31);
@@ -1866,13 +1966,13 @@ void Compiler::emit_psq(Insn i, Op op) {
     } else if (w) {
         a_.fcvt_sd(29, f0);
         a_.rev32_8b(29, 29);
-        a_.ldst_uxtw(2, false, true, 29, xm_, kT0);
+        access(at, 2, false, true, 29);
     } else {
         a_.fmov(29, f0);
         a_.ins_d1(29, f1);
         a_.fcvtn_2s(29, 29);
         a_.rev32_8b(29, 29);
-        a_.ldst_uxtw(3, false, true, 29, xm_, kT0);
+        access(at, 3, false, true, 29);
     }
     bind(cont);
     std::size_t k = k_;
@@ -1880,6 +1980,8 @@ void Compiler::emit_psq(Insn i, Op op) {
         k_ = k;
         iscr_ = fscr_ = 0;
         bind(generic);
+        if (at.host) add_imm32(kT0, ri(V_R + a), i.psq_d());
+        else if (at.reg != kT0) a_.mov(kT0, at.reg);
         if (update) set_i(V_R + a, kT0);
         VSet keep = keep_set();
         if (!load) {
@@ -3410,6 +3512,7 @@ void Compiler::generate() {
     literals_.clear();
     tables_.clear();
     cold_.clear();
+    refs_.clear();
     labels_.clear();
     for (auto pc : label_pcs_) labels_[pc] = new_label();
     // External entry: keeps the host caller's x27/x28 and calls the internal entry below, with
@@ -3535,29 +3638,51 @@ bool Compiler::finish() {
 // literals: blocks start where labels that branches, tables or entries use are bound. Patch sites
 // move with their instructions.
 void Compiler::schedule_code() {
-    const std::size_t end = a_.pos();
-    std::vector<bool> leader(end + 1, false);
-    leader[0] = true;
-    leader[std::min<std::size_t>(out_.entry, end)] = true;
-    auto mark = [&](int label) {
-        const int p = label_pos_[static_cast<std::size_t>(label)];
-        if (p >= 0 && static_cast<std::size_t>(p) <= end) leader[static_cast<std::size_t>(p)] = true;
+    std::size_t end = a_.pos();
+    std::vector<bool> leader;
+    std::vector<std::uint8_t> refs;
+    std::vector<int> target;
+    auto flow = [&] {
+        leader.assign(end + 1, false);
+        target.assign(end, -1);
+        refs.assign(end, 0);
+        leader[0] = true;
+        leader[std::min<std::size_t>(out_.entry, end)] = true;
+        auto mark = [&](int label) {
+            const int p = label_pos_[static_cast<std::size_t>(label)];
+            if (p >= 0 && static_cast<std::size_t>(p) <= end) leader[static_cast<std::size_t>(p)] = true;
+        };
+        for (const auto& fx : fixes_) {
+            mark(fx.label);
+            const int p = label_pos_[static_cast<std::size_t>(fx.label)];
+            if (fx.at < end && p >= 0 && (fx.kind == F_IMM26 || fx.kind == F_IMM19 || fx.kind == F_IMM14)) target[fx.at] = p;
+        }
+        for (const auto& t : tables_) {
+            mark(t.fallback);
+            for (int e : t.entries) mark(e);
+        }
+        for (const auto& a : refs_) refs[a.first] = a.second;
     };
-    std::vector<int> target(end, -1);
-    for (const auto& fx : fixes_) {
-        mark(fx.label);
-        const int p = label_pos_[static_cast<std::size_t>(fx.label)];
-        if (fx.at < end && p >= 0 && (fx.kind == F_IMM26 || fx.kind == F_IMM19 || fx.kind == F_IMM14)) target[fx.at] = p;
+    auto move = [&](const std::vector<std::uint32_t>& moved) {
+        for (auto& fx : fixes_)
+            if (fx.at < moved.size()) fx.at = moved[fx.at];
+        for (auto& c : out_.calls) c.first = moved[c.first];
+        for (auto& c : out_.external_calls) c.first = moved[c.first];
+        for (auto& a : refs_) a.first = moved[a.first];
+    };
+    flow();
+    if (!refs_.empty()) {
+        const std::vector<std::uint32_t> moved = a64::share_bases(a_.code, leader, target);
+        if (a_.code.size() != end) {
+            move(moved);
+            for (int& p : label_pos_)
+                if (p >= 0) p = static_cast<int>(moved[static_cast<std::size_t>(p)]);
+            out_.entry = moved[out_.entry];
+            end = a_.pos();
+            flow();
+        }
     }
-    for (const auto& t : tables_) {
-        mark(t.fallback);
-        for (int e : t.entries) mark(e);
-    }
-    const std::vector<std::uint32_t> moved = a64::schedule_a53(a_.code, end, leader, target);
-    for (auto& fx : fixes_)
-        if (fx.at < end) fx.at = moved[fx.at];
-    for (auto& c : out_.calls) c.first = moved[c.first];
-    for (auto& c : out_.external_calls) c.first = moved[c.first];
+    move(a64::schedule_a53(a_.code, end, leader, target, refs));
 }
 
 // Load scheduling for the in-order A53 (3-cycle load-to-use): within a basic block, each

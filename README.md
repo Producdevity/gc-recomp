@@ -44,6 +44,11 @@ function becomes one C function `void f_XXXXXXXX(gc_ctx*)`:
 - Memory accesses byte-swap through a 4 GiB host reservation where guest address A is at
   `gc_mem + A`. Accesses to 0xC8000000-0xCFFFFFFF go to the runtime (hardware registers,
   write-gather pipe, EFB).
+  Generated C++ checks every access that may go there. The AArch64 backend checks only
+  addresses the same function forms with `lis`, and pointers it stores through twice in a
+  row at one offset (the gather pipe); any other access that reaches such an address faults
+  once and is then replaced by a call to the runtime. `GCBE_IO_LOG=1` lists them. Unmapped
+  addresses end the program with the guest address and call stack.
 - Gekko floating point: FPRs are doubles with a separate paired-single half; single
   operations round to single and fill both halves; quantized loads and stores follow the
   GQRs.

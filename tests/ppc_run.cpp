@@ -1,13 +1,30 @@
 // Runs the recompiled instruction tests and checks their results.
 #include "ppc_tests.hpp"
 
+#include "gcrt/io.hpp"
 #include "gcrt/runtime.hpp"
 #ifdef GCRT_TRANSLATED
 #include "gcbe/loader.h"
 #endif
 
+#include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+struct Registers final : gcrt::Device {
+    std::uint16_t half[64] = {};
+    const char* name() const override { return "test"; }
+    std::uint32_t read16(std::uint32_t o) override { return half[o / 2]; }
+    void write16(std::uint32_t o, std::uint32_t v) override {
+        half[o / 2] = static_cast<std::uint16_t>(v);
+        // The order of word writes from 0x60 on reads back at 0x70.
+        if (o >= 0x60 && o < 0x70 && !(o & 2)) half[0x38] = static_cast<std::uint16_t>(half[0x38] << 4 | (o - 0x60) / 4);
+    }
+};
+} // namespace
 
 int main() {
     if (!gcrt::memory_init()) {
@@ -25,6 +42,8 @@ int main() {
 #else
     gcrt::cpu_init(gcrt::linked_program());
 #endif
+    Registers registers;
+    gcrt::register_device(ppct::kDevice & 0xFFFF, 0x80, &registers);
     auto tests = ppct::tests();
     std::uint32_t at = 0x80003100u, switch_base = 0, callee = 0;
     std::vector<std::uint32_t> addresses;
@@ -67,6 +86,32 @@ int main() {
                 static const char* kinds[] = {"r", "cr", "ca", "f", "ps1", "mem"};
                 std::printf("FAIL %s: %s%u = %llx, expected %llx\n", t.name.c_str(), kinds[k.kind], k.index,
                             static_cast<unsigned long long>(got), static_cast<unsigned long long>(k.value));
+            }
+        }
+    }
+    // An access past either end of the address space stops the program.
+    for (std::size_t n = 0; n < tests.size(); ++n) {
+        if (tests[n].name != "outside") continue;
+        for (std::uint32_t base : {0xFFFFFFF0u, 0x10u, 0u}) {
+            std::fflush(nullptr);
+            const pid_t child = fork();
+            if (child == 0) {
+                close(2);
+                alarm(10);
+                gc_ctx c{};
+                c.mem = gc_mem;
+                c.r[3] = ppct::kDevice;   // replaces the access first
+                gc_call(&c, addresses[n]);
+                c.r[3] = base;
+                gc_call(&c, addresses[n]);
+                _exit(0);
+            }
+            int status = 0;
+            waitpid(child, &status, 0);
+            ++checks;
+            if (!WIFSIGNALED(status) || WTERMSIG(status) == SIGALRM) {
+                ++failures;
+                std::printf("FAIL outside: an access from %08x went through\n", base);
             }
         }
     }
