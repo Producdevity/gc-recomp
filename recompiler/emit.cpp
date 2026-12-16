@@ -1042,6 +1042,7 @@ std::string emit_function(const Program& program, const Function& function, Emit
     Emitter second(program, function, stats, &used, &written);
     std::string body = second.body();
     std::string s = fmt("void f_%08X(gc_ctx* c) {\n", function.start);
+    if (!function.entry.empty()) s += fmt("    hle_%s(c, 0x%08Xu);\n", function.entry.c_str(), function.start);
     if (!function.name.empty()) s = "/* " + function.name + " */\n" + s;
     s += declarations(used);
     // Functions with OSSaveContext call sites resume through setjmp: keep their locals in memory.

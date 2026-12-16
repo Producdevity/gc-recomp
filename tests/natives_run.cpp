@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include <cstring>
 #include <limits>
@@ -208,6 +209,8 @@ void hle_FindEntryByKey(gc_ctx*);
 void hle_sinf(gc_ctx*);
 void hle_cosf(gc_ctx*);
 void hle_ReverbHiExp(gc_ctx*);
+void hle_ReverbJoin(gc_ctx*, uint32_t);
+void hle_AuxFxEnter(gc_ctx*, uint32_t);
 }
 
 namespace {
@@ -249,7 +252,66 @@ float pick_angle(unsigned run) {
 }
 } // namespace
 
+#ifdef GCBE_NATIVES_WII
+// ReverbHiExp deferred to its join (GCRT_REVERB=defer): two calls on one reverb as the last FX of
+// a bus, then the join, leave what two translated calls leave; a deferred call changes nothing
+// before the join, and only the last FX of a bus with no bus send, called through
+// FxReverbHi::UpdateBuffer from AuxCallbackFunc, is deferred.
+unsigned reverb_order() {
+    constexpr std::uint32_t kReverbHiExp = 0x801A3880u, kAuxFunc = 0x8030C000u, kManager = 0x80320000u,
+                            kState = 0x80301000u, kLink = kState - 64;
+    gcrt::write32(kAuxFunc + 0x1FC, 0x3F000000u | kManager >> 16);   // lis r24, 0x8032
+    gcrt::write32(kAuxFunc + 0x200, 0x3B180000u);                    // addi r24, r24, 0
+    gcrt::write32(kAuxFunc + 0x338, 0x4E800421u);                    // bctrl
+    hle_AuxFxEnter(nullptr, kAuxFunc);
+    unsigned failures = 0, deferred = 0;
+    const unsigned runs = 5000;
+    static std::uint8_t start[kAreaSize], translated[kAreaSize];
+    for (unsigned r = 0; r < runs; ++r) {
+        gc_ctx guest{};
+        guest.mem = gc_mem;
+        guest.r[1] = kStack;
+        guest.r[2] = kSda2;
+        reverb_case(guest, r);
+        // UpdateBuffer's frame: the update buffers at +8 (r3), its return address at +36.
+        for (unsigned k = 0; k < 3; ++k) gcrt::write32(kStack + 8 + 4 * k, gcrt::read32(guest.r[3] + 4 * k));
+        guest.r[3] = kStack + 8;
+        const bool from_aux = r % 8 != 2;
+        gcrt::write32(kStack + 36, from_aux ? kAuxFunc + 0x33C : kAuxFunc + 0x340);
+        const std::uint32_t end = kManager + 184 + 12 * (r % 3);
+        const bool last = r % 4 != 1 && from_aux;
+        gcrt::write32(kLink, r % 4 != 1 ? end : end + 4);
+        std::memcpy(start, gcrt::host(kArea), kAreaSize);
+        gc_ctx a = guest, b = guest;
+        gc_call(&a, kReverbHiExp);
+        a.r[3] = guest.r[3];
+        a.r[4] = guest.r[4];
+        a.r[1] = guest.r[1];
+        gc_call(&a, kReverbHiExp);
+        std::memcpy(translated, gcrt::host(kArea), kAreaSize);
+        std::memcpy(gcrt::host(kArea), start, kAreaSize);
+        hle_ReverbHiExp(&b);
+        const bool held = std::memcmp(start, gcrt::host(kArea), kAreaSize) == 0;
+        const bool bus = gcrt::read32(kState + 312) || gcrt::read32(kState + 316), busy = gcrt::read32(kState + 268);
+        deferred += held;
+        b.r[3] = guest.r[3];
+        b.r[4] = guest.r[4];
+        b.r[1] = guest.r[1];
+        hle_ReverbHiExp(&b);
+        hle_ReverbJoin(nullptr, 0);
+        bool same = same_words(translated, gcrt::host(kArea), kAreaSize) && !(held && !busy && (!last || bus));
+        for (unsigned k = 13; k < 32; ++k) same = same && a.r[k] == b.r[k];
+        if (!same && ++failures <= 3) std::printf("ReverbHiExp order mismatch, run %u (held %d, last %d, bus %d)\n", r, held, last, bus);
+    }
+    if (!deferred) ++failures;
+    std::printf("ReverbHiExp order: %u runs, %u deferred, %u mismatches\n", runs, deferred, failures);
+    return failures;
+}
+#endif
+
 int main() {
+    // Only reverb_order's calls qualify; the others run as the guest orders them.
+    setenv("GCRT_REVERB", "defer", 1);
     if (!gcrt::memory_init()) return 1;
     char error[256];
     gcbe_program* p = gcbe_load(GCBE_NATIVES_BLOB, error, sizeof error);
@@ -401,5 +463,8 @@ int main() {
         std::printf("%s: %u runs, %u mismatches\n", n.name, runs, failures);
         total_failures += failures;
     }
+#ifdef GCBE_NATIVES_WII
+    total_failures += reverb_order();
+#endif
     return total_failures ? 1 : 0;
 }

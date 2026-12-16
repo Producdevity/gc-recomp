@@ -40,6 +40,8 @@ struct Native {
     std::uint32_t hook = 0;
     // The address is in New Super Mario Bros. Wii (SMNE01 rev 2) instead, whose main.dol the test reads.
     bool wii = false;
+    // Not replaced: hle_<name>(c, start) runs at its entry, then its own code.
+    bool entry = false;
 };
 inline const std::vector<Native>& natives() {
     static const std::vector<Native> table = {
@@ -118,6 +120,19 @@ inline const std::vector<Native>& natives() {
          {{"savegpr_25", 0x1394EC}, {"restgpr_25", 0x139538}}, false, false, false, false, true, 0, true},
         {"savegpr_25", 8, 0x54517949c4d7c430ull, 0x802DCD6Cu, {}, true, false, false, false, false, 0, true},
         {"restgpr_25", 8, 0x42d481c008333620ull, 0x802DCDB8u, {}, true, false, false, false, false, 0, true},
+        // ReverbHiExp may still run on the reverb worker (runtime/src/natives.cpp): these join it first.
+        // AXFX's high-quality reverb settings, the two settings calls over it, and shutdown.
+        {"ReverbJoin", 103, 0x0c29b15676898f17ull, 0, {}, false, false, true, false, true, 0, false, true},
+        {"ReverbJoin", 52, 0x1260b99a8be30b01ull, 0, {}, false, false, true, false, true, 0, false, true},
+        {"ReverbJoin", 45, 0x7b6939435b4b6561ull, 0, {}, false, false, true, false, true, 0, false, true},
+        {"ReverbJoin", 21, 0x2655dd7702a25808ull, 0, {}, false, false, true, false, true, 0, false, true},
+        // AXRegisterAuxACallback, AXRegisterAuxBCallback, AXRegisterAuxCCallback.
+        {"ReverbJoin", 25, 0x6dbc25ae0e439878ull, 0, {}, false, false, true, false, true, 0, false, true},
+        {"ReverbJoin", 25, 0x32ff6e6e15bb8520ull, 0, {}, false, false, true, false, true, 0, false, true},
+        {"ReverbJoin", 25, 0x8b7ba16df961d518ull, 0, {}, false, false, true, false, true, 0, false, true},
+        // nw4r AxManager::AuxCallbackFunc(buffers = r3, bus = r4): calls each FX of the bus's list, whose
+        // address its code holds.
+        {"AuxFxEnter", 247, 0x5c12d04961939f4full, 0, {}, false, false, true, false, true, 0, false, true},
         // New Super Mario Bros. Wii's draw pass, 0x800B64E0: calls the function word 0 of r3
         // points to, if any, then the 2D pass. A draw rate leaves it out of undrawn frames.
         {"DrawPass", 13, 0x51c6799855658b1full},
@@ -148,7 +163,7 @@ inline bool native_at(const Image& image, std::uint32_t at, const Native& native
 inline const Native* native_for(const Image& image, std::uint32_t start, std::uint32_t end) {
     const std::size_t n = (end - start) / 4;
     for (const auto& nat : natives()) {
-        if (nat.support || nat.hook || nat.length != n || !native_at(image, start, nat)) continue;
+        if (nat.support || nat.hook || nat.entry || nat.length != n || !native_at(image, start, nat)) continue;
         bool callees = true;
         for (const auto& [name, offset] : nat.callees)
             for (const auto& other : natives())
@@ -156,6 +171,12 @@ inline const Native* native_for(const Image& image, std::uint32_t start, std::ui
                     callees = false;
         if (callees) return &nat;
     }
+    return nullptr;
+}
+inline const Native* entry_for(const Image& image, std::uint32_t start, std::uint32_t end) {
+    const std::size_t n = (end - start) / 4;
+    for (const auto& nat : natives())
+        if (nat.entry && nat.length == n && native_at(image, start, nat)) return &nat;
     return nullptr;
 }
 // For a function matching a hook entry: the hook's name and the address of the empty

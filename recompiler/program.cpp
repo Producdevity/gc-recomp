@@ -70,11 +70,11 @@ bool build_program(const Image& image, const std::vector<FunctionSymbol>& symbol
     std::map<std::uint32_t, Function> by_start;
     for (const auto& s : symbols) {
         if (!s.size || !image.in_text(s.address)) continue;
-        Function f{s.address, s.address + s.size, s.name, {}, {}, false};
+        Function f{s.address, s.address + s.size, s.name, {}, {}, false, {}};
         by_start[s.address] = f;
     }
     for (const auto& s : config.functions) {
-        Function f{s.address, s.address + s.size, s.name, {}, {}, false};
+        Function f{s.address, s.address + s.size, s.name, {}, {}, false, {}};
         by_start[s.address] = f;
     }
     for (auto a : config.skip) by_start.erase(a.first);
@@ -82,7 +82,7 @@ bool build_program(const Image& image, const std::vector<FunctionSymbol>& symbol
         if (by_start.count(e.address) || config.skip.count(e.address)) continue;
         char name[32];
         std::snprintf(name, sizeof name, "entry_%08X", e.address);
-        by_start[e.address] = Function{e.address, e.end, name, {}, {}, false};
+        by_start[e.address] = Function{e.address, e.end, name, {}, {}, false, {}};
     }
 
     program.image = &image;
@@ -100,6 +100,8 @@ bool build_program(const Image& image, const std::vector<FunctionSymbol>& symbol
             f.hle = nat->name;
             if (nat->save_context) program.save_context.insert(f.start);
         }
+        if (const Native* nat = options.natives && f.hle.empty() ? entry_for(image, f.start, f.end) : nullptr)
+            f.entry = nat->name;
         if (auto w = config.wrap.find(f.start); w != config.wrap.end()) f.wrap = w->second;
         f.exact = options.exact || config.exact.count(f.start);
     }

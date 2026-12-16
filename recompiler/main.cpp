@@ -139,6 +139,7 @@ int main(int argc, char** argv) {
             f.hle = nat->name;
             if (nat->save_context) program.save_context.insert(f.start);
         }
+        if (const gcr::Native* nat = f.hle.empty() ? gcr::entry_for(image, f.start, f.end) : nullptr) f.entry = nat->name;
         if (auto w = config.wrap.find(f.start); w != config.wrap.end()) f.wrap = w->second;
         f.exact = exact || config.exact.count(f.start);
     }
@@ -178,6 +179,10 @@ int main(int argc, char** argv) {
         for (const auto& f : program.functions)
             if (!f.hle.empty()) hle.insert(f.hle);
         for (const auto& name : hle) h << "void hle_" << name << "(gc_ctx*);\n";
+        std::set<std::string> entries;
+        for (const auto& f : program.functions)
+            if (!f.entry.empty()) entries.insert(f.entry);
+        for (const auto& name : entries) h << "void hle_" << name << "(gc_ctx*, uint32_t);\n";
         std::set<std::string> wraps;
         for (const auto& f : program.functions)
             if (!f.wrap.empty()) wraps.insert(f.wrap);

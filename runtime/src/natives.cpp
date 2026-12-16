@@ -5,9 +5,18 @@
 #include "gcrt/recomp.h"
 #include "gcrt/runtime.hpp"
 
+#include "gcrt/dsp.hpp"
+
 #include <arm_neon.h>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
 
 // Products and sums stay separate operations unless the guest fuses them (std::fma).
 #pragma clang fp contract(off)
@@ -454,6 +463,7 @@ void hle_FindEntryByKey(gc_ctx* c) {
 
 
 namespace reverb {
+namespace {
 struct Span { std::uint32_t lo, hi; bool written; };
 bool plain(const Span& s) { return s.hi > s.lo && !gc_is_io(s.lo) && (s.lo >> 27) == ((s.hi - 1) >> 27); }
 std::uint32_t word(const std::uint8_t* p) { std::uint32_t w; std::memcpy(&w, p, 4); return __builtin_bswap32(w); }
@@ -470,152 +480,292 @@ struct Line {
 // ReverbHiExp's sample loop on host pointers, taken when every region it touches is plain RAM, no
 // region it writes overlaps another it touches, and every index lies inside its line. Then the
 // order of its loads and stores does not matter: it runs one channel at a time, which keeps fewer
-// delay lines in flight, with the arithmetic of the guest-order loop below.
-bool fast(std::uint32_t rv, std::uint32_t r2, const std::uint32_t aux_at[3], const std::uint32_t in_at[3],
+// delay lines in flight, with the arithmetic of the guest-order loop below. plan reads what the
+// loop needs on the guest thread; run touches only the regions in spans, so it may run elsewhere.
+struct Plan {
+    std::uint8_t* st;
+    std::uint32_t aux_at[3], in_at[3], out_at[3], taps[3], early_length, predelay_length, bus_in, bus_out;
+    float f1, f3, f4, f5, f6, c32, c36, c40, gain[3], f10_start, level, bus_level;
+    double magic;
+    Line early[3], predelay[3], comb[3][3], allpass[3][2], final_[3];
+    Span spans[40];
+    unsigned n;
+};
+bool plan(Plan& p, std::uint32_t rv, std::uint32_t r2, const std::uint32_t aux_at[3], const std::uint32_t in_at[3],
           const std::uint32_t out_at[3], float f1, float f3, float f4, float f5, float f6, double magic) {
 #ifdef GC_WATCH
     if (gc_watch_hi > gc_watch_lo) return false;
 #endif
-    Span spans[40];
-    unsigned n = 0;
-    auto add = [&](std::uint32_t lo, std::uint32_t bytes, bool written) { spans[n++] = {lo, lo + bytes, written}; };
+    p.n = 0;
+    auto add = [&](std::uint32_t lo, std::uint32_t bytes, bool written) { p.spans[p.n++] = {lo, lo + bytes, written}; };
     add(rv, 328, true);
-    if (!plain(spans[0])) return false;
-    std::uint8_t* const st = gc_mem + rv;
-    const std::uint32_t bus_in = word(st + 312), bus_out = word(st + 316), early_length = word(st + 24),
-                        predelay_length = word(st + 60);
+    if (!plain(p.spans[0])) return false;
+    std::uint8_t* const st = p.st = gc_mem + rv;
+    p.bus_in = word(st + 312);
+    p.bus_out = word(st + 316);
+    p.early_length = word(st + 24);
+    p.predelay_length = word(st + 60);
     add(r2 - 20804, 4, false);
     for (unsigned ch = 0; ch < 3; ++ch) {
+        p.aux_at[ch] = aux_at[ch];
+        p.in_at[ch] = in_at[ch];
+        p.out_at[ch] = out_at[ch];
         add(aux_at[ch], 4 * 96, true);
-        if (bus_in) add(in_at[ch], 4 * 96, false);
-        if (bus_out) add(out_at[ch], 4 * 96, true);
+        if (p.bus_in) add(in_at[ch], 4 * 96, false);
+        if (p.bus_out) add(out_at[ch], 4 * 96, true);
     }
-    std::uint32_t taps[3] = {word(st + 12), word(st + 16), word(st + 20)};
-    for (const std::uint32_t t : taps)
-        if (!(t < early_length)) return false;
+    for (unsigned k = 0; k < 3; ++k) {
+        p.taps[k] = word(st + 12 + 4 * k);
+        if (!(p.taps[k] < p.early_length)) return false;
+    }
     auto line = [&](Line& l, std::uint32_t buffer, std::uint32_t at, std::uint32_t length) {
         if (!(at < length) || length > (1u << 20)) return false;
         add(buffer, 4 * length, true);
         l = {gc_mem + buffer, at, length};
         return true;
     };
-    Line early[3], predelay[3], comb[3][3], allpass[3][2], final_[3];
     for (unsigned ch = 0; ch < 3; ++ch) {
-        if (!line(early[ch], word(st + 4 * ch), 0, early_length)) return false;
-        if (predelay_length && !line(predelay[ch], word(st + 4 * ch + 44), word(st + 56), predelay_length)) return false;
+        if (!line(p.early[ch], word(st + 4 * ch), 0, p.early_length)) return false;
+        if (p.predelay_length && !line(p.predelay[ch], word(st + 4 * ch + 44), word(st + 56), p.predelay_length)) return false;
         for (unsigned k = 0; k < 3; ++k)
-            if (!line(comb[ch][k], word(st + 12 * ch + 68 + 4 * k), word(st + 104 + 4 * k), word(st + 116 + 4 * k))) return false;
+            if (!line(p.comb[ch][k], word(st + 12 * ch + 68 + 4 * k), word(st + 104 + 4 * k), word(st + 116 + 4 * k))) return false;
         for (unsigned k = 0; k < 2; ++k)
-            if (!line(allpass[ch][k], word(st + 8 * ch + 152 + 4 * k), word(st + 176 + 4 * k), word(st + 184 + 4 * k))) return false;
-        if (!line(final_[ch], word(st + 4 * ch + 200), word(st + 4 * ch + 212), word(st + 4 * ch + 224))) return false;
+            if (!line(p.allpass[ch][k], word(st + 8 * ch + 152 + 4 * k), word(st + 176 + 4 * k), word(st + 184 + 4 * k))) return false;
+        if (!line(p.final_[ch], word(st + 4 * ch + 200), word(st + 4 * ch + 212), word(st + 4 * ch + 224))) return false;
     }
-    for (unsigned a = 0; a < n; ++a) {
-        if (!plain(spans[a])) return false;
-        for (unsigned b = a + 1; b < n; ++b)
-            if ((spans[a].written || spans[b].written) && spans[a].lo < spans[b].hi && spans[b].lo < spans[a].hi) return false;
+    for (unsigned a = 0; a < p.n; ++a) {
+        if (!plain(p.spans[a])) return false;
+        for (unsigned b = a + 1; b < p.n; ++b)
+            if ((p.spans[a].written || p.spans[b].written) && p.spans[a].lo < p.spans[b].hi && p.spans[b].lo < p.spans[a].hi) return false;
     }
-
+    p.c32 = rd(st + 32);
+    p.c36 = rd(st + 36);
+    p.c40 = rd(st + 40);
+    for (unsigned k = 0; k < 3; ++k) p.gain[k] = rd(st + 140 + 4 * k);
+    p.f10_start = rd(gc_mem + r2 - 20804);
+    p.level = rd(st + 320);
+    p.bus_level = rd(st + 324);
+    p.f1 = f1;
+    p.f3 = f3;
+    p.f4 = f4;
+    p.f5 = f5;
+    p.f6 = f6;
+    p.magic = magic;
+    return true;
+}
+bool overlap(const Plan& a, const Plan& b) {
+    for (unsigned i = 0; i < a.n; ++i)
+        for (unsigned j = 0; j < b.n; ++j)
+            if ((a.spans[i].written || b.spans[j].written) && a.spans[i].lo < b.spans[j].hi && b.spans[j].lo < a.spans[i].hi)
+                return true;
+    return false;
+}
+void run(Plan& p) {
+    std::uint8_t* const st = p.st;
+    const float f1 = p.f1, f3 = p.f3, f4 = p.f4, f5 = p.f5, f6 = p.f6;
     // The lines are scattered and cold by the next call; fetching them all up front measured 28% faster on the A53.
-    auto prefetch = [](const std::uint8_t* p) {
-        for (std::uint32_t k = 0; k < 96 * 4 + 64; k += 64) __builtin_prefetch(p + k, 1, 3);
+    auto prefetch = [](const std::uint8_t* q) {
+        for (std::uint32_t k = 0; k < 96 * 4 + 64; k += 64) __builtin_prefetch(q + k, 1, 3);
     };
     for (unsigned ch = 0; ch < 3; ++ch) {
-        for (const std::uint32_t t : taps) prefetch(early[ch].base + 4 * t);
-        if (predelay_length) prefetch(predelay[ch].here());
-        for (const Line& l : comb[ch]) prefetch(l.here());
-        for (const Line& l : allpass[ch]) prefetch(l.here());
-        prefetch(final_[ch].here());
+        for (const std::uint32_t t : p.taps) prefetch(p.early[ch].base + 4 * t);
+        if (p.predelay_length) prefetch(p.predelay[ch].here());
+        for (const Line& l : p.comb[ch]) prefetch(l.here());
+        for (const Line& l : p.allpass[ch]) prefetch(l.here());
+        prefetch(p.final_[ch].here());
     }
-    const float c32 = rd(st + 32), c36 = rd(st + 36), c40 = rd(st + 40), gain[3] = {rd(st + 140), rd(st + 144), rd(st + 148)},
-                f10_start = rd(gc_mem + r2 - 20804);
     float out[3][96];
     std::uint32_t taps_after[3];
     for (unsigned ch = 0; ch < 3; ++ch) {
-        const std::uint8_t* aux = gc_mem + aux_at[ch];
-        const std::uint8_t* in = gc_mem + in_at[ch];
-        std::uint8_t* const e = early[ch].base;
-        std::uint32_t t[3] = {taps[0], taps[1], taps[2]};
+        const std::uint8_t* aux = gc_mem + p.aux_at[ch];
+        const std::uint8_t* in = gc_mem + p.in_at[ch];
+        std::uint8_t* const e = p.early[ch].base;
+        std::uint32_t t[3] = {p.taps[0], p.taps[1], p.taps[2]};
         float lp = rd(st + 4 * ch + 252);
+        Line* const comb = p.comb[ch];
+        Line* const allpass = p.allpass[ch];
+        Line& predelay = p.predelay[ch];
+        Line& final_ = p.final_[ch];
         for (unsigned sample = 0; sample < 96; ++sample) {
             std::uint32_t x = word(aux);
             aux += 4;
-            if (bus_in) {
+            if (p.bus_in) {
                 x += word(in);
                 in += 4;
             }
-            const float f11 = static_cast<float>(gc_u2d(0x4330000000000000ull | (x ^ 0x80000000u)) - magic);
+            const float f11 = static_cast<float>(gc_u2d(0x4330000000000000ull | (x ^ 0x80000000u)) - p.magic);
             const float e0 = rd(e + 4 * t[0]), e1 = rd(e + 4 * t[1]), e2 = rd(e + 4 * t[2]);
             wrf(e + 4 * t[2], f11);
-            const float p0 = c32 * e0, p1 = c36 * e1, p2 = c40 * e2;
+            const float p0 = p.c32 * e0, p1 = p.c36 * e1, p2 = p.c40 * e2;
             float f2 = p0 + p1;
             f2 = p2 + f2;
             float f9 = f11;
-            if (predelay_length) {
-                f9 = rd(predelay[ch].here());
-                wrf(predelay[ch].here(), f11);
+            if (p.predelay_length) {
+                f9 = rd(predelay.here());
+                wrf(predelay.here(), f11);
             }
-            float f10 = f10_start;
+            float f10 = p.f10_start;
             for (unsigned k = 0; k < 3; ++k) {
-                const float v = rd(comb[ch][k].here());
-                const float fed = v * gain[k];
+                const float v = rd(comb[k].here());
+                const float fed = v * p.gain[k];
                 f10 = f10 + v;
-                wrf(comb[ch][k].here(), f9 + fed);
+                wrf(comb[k].here(), f9 + fed);
             }
-            const float a0 = rd(allpass[ch][0].here());
+            const float a0 = rd(allpass[0].here());
             float f7 = a0 * f3;
             f7 = f10 + f7;
-            wrf(allpass[ch][0].here(), f7);
+            wrf(allpass[0].here(), f7);
             f7 = f7 * f3;
             float f8 = a0 - f7;
-            const float a1 = rd(allpass[ch][1].here());
+            const float a1 = rd(allpass[1].here());
             f7 = a1 * f3;
             f7 = f8 + f7;
-            wrf(allpass[ch][1].here(), f7);
+            wrf(allpass[1].here(), f7);
             f8 = f7 * f3;
             f8 = a1 - f8;
             f7 = f1 * lp;
             f8 = f4 * f8;
             f9 = f8 + f7;
             lp = f9;
-            const float a2 = rd(final_[ch].here());
+            const float a2 = rd(final_.here());
             f7 = a2 * f3;
             f7 = f9 + f7;
-            wrf(final_[ch].here(), f7);
+            wrf(final_.here(), f7);
             f7 = f7 * f3;
             f7 = a2 - f7;
             f7 = f7 * f5;
             out[ch][sample] = f7 + f2;
-            final_[ch].step();
+            final_.step();
             for (std::uint32_t& k : t)
-                if (!(++k < early_length)) k = 0;
-            if (predelay_length) predelay[ch].step();
-            for (Line& l : comb[ch]) l.step();
-            for (Line& l : allpass[ch]) l.step();
+                if (!(++k < p.early_length)) k = 0;
+            if (p.predelay_length) predelay.step();
+            for (unsigned k = 0; k < 3; ++k) comb[k].step();
+            for (unsigned k = 0; k < 2; ++k) allpass[k].step();
         }
         wrf(st + 4 * ch + 252, lp);
-        wrw(st + 4 * ch + 212, final_[ch].at);
+        wrw(st + 4 * ch + 212, final_.at);
         for (unsigned k = 0; k < 3; ++k) taps_after[k] = t[k];
     }
-    const float level = rd(st + 320), bus_level = rd(st + 324);
     for (unsigned sample = 0; sample < 96; ++sample) {
         const float l = out[0][sample], r = out[1][sample], s = out[2][sample];
         const float ol = l + (r + s) * f6, orr = r + (l + s) * f6, os = s + (l + r) * f6;
         const std::uint32_t at = 4 * sample;
-        wrw(gc_mem + aux_at[0] + at, fctiwz(ol * level));
-        wrw(gc_mem + aux_at[1] + at, fctiwz(orr * level));
-        wrw(gc_mem + aux_at[2] + at, fctiwz(os * level));
-        if (bus_out) {
-            wrw(gc_mem + out_at[0] + at, fctiwz(ol * bus_level));
-            wrw(gc_mem + out_at[1] + at, fctiwz(orr * bus_level));
-            wrw(gc_mem + out_at[2] + at, fctiwz(os * bus_level));
+        wrw(gc_mem + p.aux_at[0] + at, fctiwz(ol * p.level));
+        wrw(gc_mem + p.aux_at[1] + at, fctiwz(orr * p.level));
+        wrw(gc_mem + p.aux_at[2] + at, fctiwz(os * p.level));
+        if (p.bus_out) {
+            wrw(gc_mem + p.out_at[0] + at, fctiwz(ol * p.bus_level));
+            wrw(gc_mem + p.out_at[1] + at, fctiwz(orr * p.bus_level));
+            wrw(gc_mem + p.out_at[2] + at, fctiwz(os * p.bus_level));
         }
     }
     for (unsigned k = 0; k < 3; ++k) wrw(st + 12 + 4 * k, taps_after[k]);
-    if (predelay_length) wrw(st + 56, predelay[0].at);
-    for (unsigned k = 0; k < 3; ++k) wrw(st + 104 + 4 * k, comb[0][k].at);
-    for (unsigned k = 0; k < 2; ++k) wrw(st + 176 + 4 * k, allpass[0][k].at);
-    return true;
+    if (p.predelay_length) wrw(st + 56, p.predelay[0].at);
+    for (unsigned k = 0; k < 3; ++k) wrw(st + 104 + 4 * k, p.comb[0][k].at);
+    for (unsigned k = 0; k < 2; ++k) wrw(st + 176 + 4 * k, p.allpass[0][k].at);
 }
+
+// ReverbHiExp calls whose loop runs on a worker thread while the guest goes on. Each is joined
+// before anything else may read or write its regions: the next DSP mail (the DSP reads the aux
+// buffers after it), the next reverb call that touches them, and the AXFX reverb settings,
+// shutdown and aux registration calls (recompiler/natives.hpp). defer runs them at the join
+// instead, on the guest thread: the latest each may run, for tests.
+enum class Mode { sync, defer, async };
+class Worker {
+public:
+    std::atomic<unsigned> pending{0};
+    Mode mode = Mode::sync;
+
+    // The process ends with the worker still waiting.
+    static Worker& get() {
+        static Worker* w = [] {
+            auto* n = new Worker;
+            const char* e = std::getenv("GCRT_REVERB");
+            const std::string v = e ? e : "";
+            // GCRT_REVERB=sync|defer|async; by default deterministic runs keep the guest's order.
+            n->mode = v == "async" ? Mode::async : v == "defer" ? Mode::defer : v == "sync" ? Mode::sync
+                      : gcrt::dsp_renders_inline() ? Mode::sync : Mode::async;
+            return n;
+        }();
+        return *w;
+    }
+
+    // A pending loop writes inside [lo, hi), or touches anything that p writes, or p touches anything it writes.
+    bool conflicts(std::uint32_t lo, std::uint32_t hi, const Plan* p) {
+        std::lock_guard<std::mutex> l(m_);
+        for (const Plan& q : queue_) {
+            for (unsigned k = 0; k < q.n; ++k)
+                if (q.spans[k].written && q.spans[k].lo < hi && lo < q.spans[k].hi) return true;
+            if (p && overlap(*p, q)) return true;
+        }
+        return false;
+    }
+    void submit(const Plan& p) {
+        std::lock_guard<std::mutex> l(m_);
+        queue_.push_back(p);
+        pending.fetch_add(1, std::memory_order_relaxed);
+        if (mode == Mode::async) {
+            if (!thread_.joinable()) thread_ = std::thread([this] { main(); });
+            wake_.notify_one();
+        }
+    }
+    void join() {
+        if (!pending.load(std::memory_order_acquire)) return;
+        std::unique_lock<std::mutex> l(m_);
+        if (mode == Mode::defer) {
+            while (!queue_.empty()) {
+                run(queue_.front());
+                queue_.pop_front();
+            }
+            pending.store(0, std::memory_order_release);
+            return;
+        }
+        idle_.wait(l, [this] { return queue_.empty(); });
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable wake_, idle_;
+    std::deque<Plan> queue_;   // the front runs; push_back keeps references to it
+    std::thread thread_;
+
+    void main() {
+        std::unique_lock<std::mutex> l(m_);
+        for (;;) {
+            wake_.wait(l, [this] { return !queue_.empty(); });
+            Plan& p = queue_.front();
+            l.unlock();
+            run(p);
+            l.lock();
+            queue_.pop_front();
+            pending.fetch_sub(1, std::memory_order_release);
+            if (queue_.empty()) idle_.notify_all();
+        }
+    }
+};
+
+// nw4r AxManager instances whose AuxCallbackFunc ran (from the address its code loads), and the
+// return address of its call to each FX.
+std::atomic<std::uint32_t> managers[4];
+std::atomic<std::uint32_t> fx_return{0};
+// FxReverbHi::UpdateBuffer, called by AuxCallbackFunc's FX loop, passes its AXFX state (this + 68)
+// with r3 = its frame + 8; its frame is 32 bytes and holds its return address at +36. When the FX
+// is the last of its bus's list (its link at this + 4 points to the list's end, at manager + 184 +
+// 12 * bus), nothing reads the bus's buffers until the DSP, after the next mail. The loop's own
+// registers are not in the context here.
+bool last_on_bus(const gc_ctx* c, std::uint32_t rv) {
+    const std::uint32_t sp = c->r[1], at = fx_return.load(std::memory_order_relaxed);
+    if (!at || c->r[3] != sp + 8 || !plain({sp, sp + 40, false}) || word(gc_mem + sp + 36) != at) return false;
+    const std::uint32_t link = rv - 64;
+    if (!plain({link, link + 4, false})) return false;
+    const std::uint32_t next = word(gc_mem + link);
+    for (const auto& m : managers) {
+        const std::uint32_t base = m.load(std::memory_order_relaxed);
+        if (base && (next == base + 184 || next == base + 196 || next == base + 208)) return true;
+    }
+    return false;
+}
+} // namespace
 } // namespace reverb
 
 // AXFX's high-quality reverb callback (recompiler/natives.hpp), bufferUpdate = r3 (the
@@ -627,6 +777,8 @@ bool fast(std::uint32_t rv, std::uint32_t r2, const std::uint32_t aux_at[3], con
 void hle_ReverbHiExp(gc_ctx* c) {
     const std::uint32_t upd = c->r[3], rv = c->r[4], sp = c->r[1] - 112, r2 = c->r[2];
     stw(c->r[1] + 4, c->lr);
+    reverb::Worker& w = reverb::Worker::get();
+    if (w.pending.load(std::memory_order_acquire) && w.conflicts(rv, rv + 328, nullptr)) w.join();
     if (const std::uint32_t flag = ldw(rv + 268)) {
         stw(rv + 268, flag & ~2u);
         return;
@@ -650,7 +802,14 @@ void hle_ReverbHiExp(gc_ctx* c) {
     const float f6 = k2 * g300;
     const double magic = gc_u2d(static_cast<std::uint64_t>(ldw(r2 - 20784)) << 32 | ldw(r2 - 20780));
     const std::uint32_t out[3] = {r3, r5, r6};
-    if (reverb::fast(rv, r2, aux, in, out, f1, f3, f4, f5, f6, magic)) return;
+    if (reverb::Plan plan; reverb::plan(plan, rv, r2, aux, in, out, f1, f3, f4, f5, f6, magic)) {
+        const bool pending = w.pending.load(std::memory_order_acquire);
+        if (pending && w.conflicts(0, 0, &plan)) w.join();
+        if (w.mode != reverb::Mode::sync && !plan.bus_in && !plan.bus_out && reverb::last_on_bus(c, rv)) w.submit(plan);
+        else reverb::run(plan);
+        return;
+    }
+    w.join();
     for (unsigned sample = 0; sample < 96; ++sample) {
         float out[3];
         for (unsigned ch = 0; ch < 3; ++ch) {
@@ -760,4 +919,24 @@ void hle_ReverbHiExp(gc_ctx* c) {
     }
 }
 
+void hle_ReverbJoin(gc_ctx*, std::uint32_t) { reverb::Worker::get().join(); }
+
+void hle_AuxFxEnter(gc_ctx*, std::uint32_t start) {
+    // lis r24, hi; addi r24, r24, lo; and the FX loop's bctrl.
+    const std::uint32_t hi = ldw(start + 0x1FC), lo = ldw(start + 0x200);
+    if ((hi >> 16) != 0x3F00u || (lo >> 16) != 0x3B18u || ldw(start + 0x338) != 0x4E800421u) return;
+    reverb::fx_return.store(start + 0x33C, std::memory_order_relaxed);
+    const std::uint32_t base = (hi << 16) + static_cast<std::uint32_t>(static_cast<std::int16_t>(lo));
+    for (auto& m : reverb::managers) {
+        std::uint32_t seen = m.load(std::memory_order_relaxed);
+        if (seen == base) return;
+        if (!seen && m.compare_exchange_strong(seen, base, std::memory_order_relaxed)) return;
+        if (seen == base) return;
+    }
+}
+
 } // extern "C"
+
+namespace gcrt {
+void reverb_join() { reverb::Worker::get().join(); }
+} // namespace gcrt

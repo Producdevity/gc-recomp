@@ -282,6 +282,8 @@ struct DspInterface final : Device {
     }
 
     void receive(std::uint32_t mail) {
+        // The DSP reads the aux buffers ReverbHiExp writes from the next frame on.
+        reverb_join();
         recorder.mail_in(mail);
         to_dsp_pending = false;
         if (model_enabled) model.receive(mail);
@@ -489,6 +491,8 @@ struct AudioInterface final : Device {
 AudioInterface ai;
 
 } // namespace
+
+bool dsp_renders_inline() { return model_options().render_inline; }
 
 void dsp_finish() {
 #ifdef GCRT_DSP_LLE

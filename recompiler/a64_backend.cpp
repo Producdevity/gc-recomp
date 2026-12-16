@@ -3553,6 +3553,14 @@ void Compiler::generate() {
         a_.br(kT0);
         bind(body);
     }
+    if (!f_.entry.empty()) {
+        // Fixed convention: every guest value is in the context, so only the return address is live.
+        a_.ldstp(3, false, false, 3, a64::FP, a64::LR, a64::SP, -16);
+        a_.movx(0, kXC);
+        a_.mov32(1, f_.start);
+        call_import("hle_" + f_.entry);
+        a_.ldstp(3, true, false, 1, a64::FP, a64::LR, a64::SP, 16);
+    }
     prologue();
     std::memset(pend_, 0, sizeof pend_);
     arg_moves(in_ & info_[0].live_in, false);
@@ -3902,7 +3910,7 @@ bool summarize_all(const gcr::Program& program, const Options& options, std::vec
     const std::size_t count = functions.size();
     sums.assign(count, Summary{});
     for (std::size_t n = 0; n < count; ++n)
-        sums[n].fixed = !functions[n].hle.empty() || !functions[n].wrap.empty() || functions[n].exact;
+        sums[n].fixed = !functions[n].hle.empty() || !functions[n].wrap.empty() || !functions[n].entry.empty() || functions[n].exact;
     std::vector<Summary> own(count);   // live passable values at the entry; results modified at every exit
     std::vector<std::vector<Site>> sites(count);
     std::vector<std::vector<std::size_t>> users(count);   // functions with call sites of each function
@@ -4019,7 +4027,7 @@ bool translate(const gcr::Program& program, const Options& options, std::vector<
     const auto& functions = program.functions;
     std::vector<Summary> sums;
     std::size_t first = 0;
-    for (auto& f : functions) first += f.hle.empty() && f.wrap.empty() && !f.exact;
+    for (auto& f : functions) first += f.hle.empty() && f.wrap.empty() && f.entry.empty() && !f.exact;
     if (!summarize_all(program, options, sums, progress, first + functions.size(), error)) return false;
     std::vector<FunctionCode> code(functions.size());
     for (std::size_t n = 0; n < functions.size(); ++n) {

@@ -17,6 +17,7 @@ struct Function {
     std::string hle;          // Runtime replacement, if any.
     std::string wrap;         // Runtime function called instead, given the original as gc_func.
     bool exact = false;       // Flush every written register at calls and returns.
+    std::string entry;        // Runtime hook hle_<entry>(c, start) run before the function's own code.
 };
 
 struct Program {

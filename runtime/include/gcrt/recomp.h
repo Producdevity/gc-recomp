@@ -83,6 +83,8 @@ void hle_FindEntryByKey(gc_ctx*);
 void hle_OSNotifyLink(gc_ctx*);
 void hle_OSNotifyUnlink(gc_ctx*);
 void hle_ReverbHiExp(gc_ctx*);
+void hle_ReverbJoin(gc_ctx*, uint32_t);
+void hle_AuxFxEnter(gc_ctx*, uint32_t);
 void hle_DrawPass(gc_ctx*);
 void hle_MapCapture(gc_ctx*);
 void gc_bad_return(uint32_t pc, uint32_t lr, uint32_t expected);
