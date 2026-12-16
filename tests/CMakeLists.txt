@@ -17,6 +17,11 @@ add_executable(gc-draw-rate-test draw_rate_run.cpp)
 target_link_libraries(gc-draw-rate-test PRIVATE gcrt)
 add_test(NAME draw_rate COMMAND gc-draw-rate-test)
 
+# Slipping retrace: late frames and the short ones after them.
+add_executable(gc-vi-slip-test vi_slip_run.cpp)
+target_link_libraries(gc-vi-slip-test PRIVATE gcrt)
+add_test(NAME vi_slip COMMAND gc-vi-slip-test)
+
 # DSP mailbox polls run due events.
 add_executable(gc-dsp-poll-test dsp_poll_run.cpp)
 target_link_libraries(gc-dsp-poll-test PRIVATE gcrt)

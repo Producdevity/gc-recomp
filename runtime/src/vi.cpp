@@ -3,9 +3,10 @@
 // each enabled display interrupt fires when the beam reaches its line.
 // With a retrace wait site (the return address in the frame where the engine sleeps for the
 // retrace; the port's, or GCRT_VI_WAIT=hex) the retrace slips: an interrupt that falls due while
-// no guest thread sleeps there is held until one does, at most one field, and the beam moves
-// on by the delay. A frame that overruns then costs the overrun instead of a whole field, as on a
-// console that is merely slow. GCRT_VI=lock, and virtual time, keep the beam on the host clock.
+// no guest thread sleeps there is held until one does, at most one field longer than the delay it
+// started with. Shorter frames after it make up for the delay; the beam moves on by what exceeds
+// kCatchUp. A frame that overruns then costs at most the overrun instead of a whole field.
+// GCRT_VI=lock, and virtual time, keep the beam on the host clock.
 #include "gcrt/devices.hpp"
 #include "gcrt/os_thread.hpp"
 #include "gcrt/runtime.hpp"
@@ -29,6 +30,8 @@ struct VideoInterface final : Device {
     // only within two frames of it, so a screen that waits elsewhere stays on the clock.
     std::uint64_t held_at = 0, seen_waiting = 0;
     static constexpr std::uint64_t kPollNs = 250000;
+    static constexpr std::uint64_t kCatchUp = 14000000;   // below a field, so the next one is still to come
+    std::uint64_t behind = 0;   // how late the last retrace was delivered
 
     const char* name() const override { return "VI"; }
     bool pal() const { return ((regs[1] >> 8) & 3) == 1; }
@@ -117,16 +120,18 @@ struct VideoInterface final : Device {
         const std::uint64_t now = now_ns();
         if (held) {
             const bool waiting = engine_waiting();
-            if (!waiting && now - held_at < frame_ns() / 2) {
+            if (!waiting && now - held_at < frame_ns() / 2 + behind) {
                 next = schedule_at(now + kPollNs, [this] { fire(); });
                 return;
             }
             held = false;
-            epoch += now - held_at;
+            behind = waiting ? std::min(now - held_at, kCatchUp) : 0;
+            epoch += now - held_at - behind;
             if (waiting) seen_waiting = now;
         } else if (wait_site && due(current_line(now))) {
             if (engine_waiting()) {
                 seen_waiting = now;
+                behind = 0;
             } else if (now - seen_waiting < 2 * frame_ns()) {
                 held = true;
                 held_at = now;
