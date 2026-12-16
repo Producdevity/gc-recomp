@@ -124,6 +124,7 @@ struct MemoryCard final : ExiDevice {
     std::uint32_t address = 0;
     bool interrupts = false;
     std::atomic<bool> flush_pending{false};
+    unsigned changes = 0;
     std::function<void()> raise_interrupt;
 
     static unsigned command_length(std::uint8_t c) {
@@ -204,10 +205,18 @@ struct MemoryCard final : ExiDevice {
         idle.wait(lock, [this] { return !queued && !storing; });
         if (flush_pending.exchange(false)) store(image, true);
     }
+    // Flushes once the card has been quiet for 300 ms, or after 3 s of changes.
+    void flush_when_quiet(unsigned waits) {
+        schedule_in(300000000ull, [this, waits, seen = changes] {
+            if (changes != seen && waits < 10) flush_when_quiet(waits + 1);
+            else flush();
+        });
+    }
     void changed(std::uint64_t busy_ns) {
+        ++changes;
         if (!flush_pending) {
             flush_pending = true;
-            schedule_in(300000000ull, [this] { flush(); });
+            flush_when_quiet(1);
         }
         if (interrupts && raise_interrupt) schedule_in(busy_ns, raise_interrupt);
     }
